@@ -168,7 +168,7 @@ type openMarker struct {
 	res   *hlsResolver
 }
 
-func (o openMarker) Open(ctx context.Context, media string) (io.ReadCloser, func() error, error) {
+func (o openMarker) Open(ctx context.Context, media, audio string) (io.ReadCloser, func() error, error) {
 	o.res.mu.Lock()
 	for src, u := range o.res.urls {
 		if u == media {
@@ -176,7 +176,7 @@ func (o openMarker) Open(ctx context.Context, media string) (io.ReadCloser, func
 		}
 	}
 	o.res.mu.Unlock()
-	return o.inner.Open(ctx, media)
+	return o.inner.Open(ctx, media, audio)
 }
 
 func genHLS(t *testing.T, ctx context.Context, dir, size string, freq, secs int) {

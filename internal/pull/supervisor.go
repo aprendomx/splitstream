@@ -401,7 +401,7 @@ func (s *Supervisor) play(ctx context.Context, idx int, res Resolved, tl *timeli
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	stream, wait, err := s.deps.Runner.Open(runCtx, res.MediaURL)
+	stream, wait, err := s.deps.Runner.Open(runCtx, res.MediaURL, res.AudioURL)
 	if err != nil {
 		return err.Error(), nil, false
 	}

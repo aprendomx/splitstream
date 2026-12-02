@@ -13,9 +13,10 @@ import (
 // Runner abre un flujo de media y lo entrega como FLV. Es una interfaz para que el
 // supervisor se pruebe sin ffmpeg.
 type Runner interface {
-	// Open arranca la lectura de mediaURL. El ReadCloser entrega FLV; wait espera a que
-	// el proceso termine y devuelve por qué. Cancelar ctx lo mata.
-	Open(ctx context.Context, mediaURL string) (stream io.ReadCloser, wait func() error, err error)
+	// Open arranca la lectura de mediaURL y, si audioURL no está vacío, toma el audio de
+	// ahí (directos con video y audio separados). El ReadCloser entrega FLV; wait espera
+	// a que el proceso termine y devuelve por qué. Cancelar ctx lo mata.
+	Open(ctx context.Context, mediaURL, audioURL string) (stream io.ReadCloser, wait func() error, err error)
 }
 
 // FFmpeg es el Runner de verdad: copia el flujo a FLV sin recodificar, igual que OBS con
@@ -25,29 +26,30 @@ type FFmpeg struct {
 }
 
 // Open implementa Runner.
-func (f FFmpeg) Open(ctx context.Context, mediaURL string) (io.ReadCloser, func() error, error) {
+func (f FFmpeg) Open(ctx context.Context, mediaURL, audioURL string) (io.ReadCloser, func() error, error) {
 	path := f.Path
 	if path == "" {
 		path = "ffmpeg"
 	}
 	args := []string{"-hide_banner", "-nostdin", "-loglevel", "error"}
-	if strings.HasPrefix(mediaURL, "http://") || strings.HasPrefix(mediaURL, "https://") {
-		// rw_timeout está en microsegundos: si el servidor deja de mandar bytes, ffmpeg
-		// se rinde solo en vez de quedarse colgado. El supervisor tiene además su propio
-		// detector de congelamiento, que es el que manda.
-		//
-		// Sin -reconnect a propósito: con -reconnect_streamed, un servidor que no manda
-		// Content-Length (pasa con CDNs y servidores caseros) hace que ffmpeg tome el fin
-		// de cada segmento HLS por un corte y se quede reintentando, sin dar un frame. Se
-		// vio probando el respaldo: el HLS que sin la opción se lee en 0,1 s no llegaba
-		// nunca. Reconectar es trabajo del supervisor, que además sabe cambiar de fuente.
-		args = append(args, "-rw_timeout", "15000000")
+	if audioURL != "" {
+		// Con dos entradas, -copyts es lo que las mantiene sincronizadas. Sin él, ffmpeg
+		// arranca cada entrada en cero por separado, y basta con que el manifiesto de
+		// audio empiece un segmento después que el de video —lo normal en un directo—
+		// para que el audio quede adelantado ese segmento entero (2 s en las pruebas).
+		// Con -copyts se conservan los tiempos originales, que en los dos manifiestos
+		// salen del mismo reloj. Que no empiecen en cero no importa: timeline.go los
+		// rebasa.
+		args = append(args, "-copyts")
 	}
-	args = append(args,
-		"-i", mediaURL,
-		"-map", "0:v:0", "-map", "0:a:0?",
-		"-c", "copy",
-		"-f", "flv", "pipe:1")
+	args = append(args, entrada(mediaURL)...)
+	if audioURL != "" {
+		args = append(args, entrada(audioURL)...)
+		args = append(args, "-map", "0:v:0", "-map", "1:a:0")
+	} else {
+		args = append(args, "-map", "0:v:0", "-map", "0:a:0?")
+	}
+	args = append(args, "-c", "copy", "-f", "flv", "pipe:1")
 	// La ruta viene de la configuración del operador y la URL va como valor de -i.
 	cmd := exec.CommandContext(ctx, path, args...) //nolint:gosec // G204: ver arriba
 	stdout, err := cmd.StdoutPipe()
@@ -80,6 +82,24 @@ func (f FFmpeg) wait(ctx context.Context, cmd *exec.Cmd, stderr *tailBuffer) err
 		return fmt.Errorf("ffmpeg: %w", err)
 	}
 	return nil
+}
+
+// entrada arma las opciones de una entrada de ffmpeg. Van delante de su -i: así solo
+// aplican a esa entrada.
+func entrada(u string) []string {
+	if strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
+		// rw_timeout está en microsegundos: si el servidor deja de mandar bytes, ffmpeg
+		// se rinde solo en vez de quedarse colgado. El supervisor tiene además su propio
+		// detector de congelamiento, que es el que manda.
+		//
+		// Sin -reconnect a propósito: con -reconnect_streamed, un servidor que no manda
+		// Content-Length (pasa con CDNs y servidores caseros) hace que ffmpeg tome el fin
+		// de cada segmento HLS por un corte y se quede reintentando, sin dar un frame. Se
+		// vio probando el respaldo: el HLS que sin la opción se lee en 0,1 s no llegaba
+		// nunca. Reconectar es trabajo del supervisor, que además sabe cambiar de fuente.
+		return []string{"-rw_timeout", "15000000", "-i", u}
+	}
+	return []string{"-i", u}
 }
 
 // tailBuffer guarda solo los últimos max bytes de lo que se le escribe: el stderr de un
