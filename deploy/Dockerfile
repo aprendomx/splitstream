@@ -5,7 +5,10 @@
 # CGO_ENABLED=0 y modernc.org/sqlite, que es SQLite reescrito en Go puro.
 
 # ── 1. El panel ───────────────────────────────────────────────────────────────
-FROM node:22-alpine AS panel
+# --platform=$BUILDPLATFORM: el panel es JS estático, igual en todas las arquitecturas, así
+# que se construye una vez y en nativo. Emulado con QEMU para arm64, npm ci tardaba mucho y
+# con setup-qemu-action v4 llegó a colgarse (release v1.2.1).
+FROM --platform=$BUILDPLATFORM node:22-alpine AS panel
 WORKDIR /web
 
 # package.json y el lock primero: mientras no cambien, Docker reutiliza la capa de
