@@ -1,0 +1,249 @@
+<script setup>
+import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { useQuasar } from 'quasar'
+import { api, ApiError } from '@/api'
+import { iVincular, iMas, iBorrar, iPlegar, iDesplegarSeccion, iAlAire, iTerminar, iAviso, iAjustes } from '@/iconos'
+import { t, formatearFecha } from '@/i18n'
+import ChipEstado from '@/components/ChipEstado.vue'
+
+// La fuente por URL: Splitstream va a buscar el video (un directo de YouTube, un HLS, un
+// RTMP ajeno) en vez de esperar a OBS, con una lista de respaldo en orden de prioridad.
+//
+// El formulario y el estado van separados a propósito: el estado se refresca cada pocos
+// segundos y, si se pisara el formulario con lo que devuelve el servidor, cada refresco
+// borraría lo que el usuario está escribiendo.
+const $q = useQuasar()
+const form = ref(null)
+const run = ref(null)
+const tools = ref({ ffmpeg: true, yt_dlp: true })
+const guardando = ref(false)
+const accion = ref(false)
+const cambios = ref(false)
+const abierto = ref(false)
+let temporizador = null
+
+const ALTURAS = [480, 720, 1080, 1440]
+
+function aplicarRespuesta(r, conFormulario) {
+  run.value = r.run
+  tools.value = r.tools
+  if (conFormulario) {
+    form.value = JSON.parse(JSON.stringify(r.settings))
+    cambios.value = false
+  }
+}
+
+async function cargar(conFormulario = false) {
+  try {
+    aplicarRespuesta(await api.fuenteURL(), conFormulario)
+  } catch { /* el panel ya avisa si se cae la conexión; aquí no hace falta repetirlo */ }
+}
+
+onMounted(async () => {
+  await cargar(true)
+  abierto.value = (form.value?.sources?.length ?? 0) > 0 || activa.value
+  temporizador = setInterval(() => cargar(false), 3000)
+})
+onUnmounted(() => clearInterval(temporizador))
+
+const activa = computed(() => run.value && run.value.state !== 'idle')
+const faltaYtDlp = computed(() =>
+  !tools.value.yt_dlp && (form.value?.sources ?? []).some((s) => !/\.(m3u8|flv|ts)(\?|$)|^(rtmps?|srt|rtsp|udp|tcp):/i.test(s.url)))
+
+const chipEstado = computed(() => {
+  switch (run.value?.state) {
+    case 'waiting': return { tono: 'trabajando', texto: t('fuente.estado_esperando') }
+    case 'live': return { tono: 'emitiendo', texto: t('fuente.estado_al_aire', { nombre: nombreActual.value }) }
+    case 'switching': return { tono: 'atencion', texto: t('fuente.estado_cambiando') }
+    case 'stopping': return { tono: 'trabajando', texto: t('fuente.estado_deteniendo') }
+    default: return { tono: 'neutro', texto: t('fuente.estado_parada') }
+  }
+})
+const nombreActual = computed(() => {
+  const s = run.value?.sources?.[run.value.current]
+  return s ? (s.name || s.url) : ''
+})
+
+const TONO_FUENTE = { live: 'emitiendo', offline: 'neutro', ended: 'neutro', error: 'fallo', unknown: 'neutro' }
+const estadoFuente = (i) => run.value?.sources?.[i]
+
+function marcar() { cambios.value = true }
+function anadir() {
+  form.value.sources.push({ name: '', url: '' })
+  marcar()
+}
+function quitar(i) {
+  form.value.sources.splice(i, 1)
+  marcar()
+}
+function mover(i, d) {
+  const j = i + d
+  const l = form.value.sources
+  if (j < 0 || j >= l.length) return
+  ;[l[i], l[j]] = [l[j], l[i]]
+  marcar()
+}
+
+async function guardar() {
+  guardando.value = true
+  try {
+    const limpio = { ...form.value, sources: form.value.sources.filter((s) => s.url.trim() || s.name.trim()) }
+    aplicarRespuesta(await api.guardarFuenteURL(limpio), true)
+    $q.notify({ type: 'positive', message: t('fuente.guardada') })
+    return true
+  } catch (e) {
+    $q.notify({ type: 'negative', message: e instanceof ApiError ? e.message : t('fuente.error_guardar') })
+    return false
+  } finally {
+    guardando.value = false
+  }
+}
+
+async function iniciar() {
+  // Arrancar con cambios sin guardar arrancaría con la lista vieja: se guarda antes.
+  if (cambios.value && !(await guardar())) return
+  accion.value = true
+  try {
+    aplicarRespuesta(await api.iniciarFuenteURL(), false)
+  } catch (e) {
+    $q.notify({ type: 'negative', message: e instanceof ApiError ? e.message : t('fuente.error_iniciar') })
+  } finally {
+    accion.value = false
+  }
+}
+
+function detener() {
+  $q.dialog({
+    title: t('fuente.detener_titulo'),
+    message: t('fuente.detener_mensaje'),
+    cancel: { label: t('comun.cancelar'), flat: true, noCaps: true },
+    ok: { label: t('fuente.detener_boton'), color: 'negative', unelevated: true, noCaps: true },
+    persistent: true,
+  }).onOk(async () => {
+    accion.value = true
+    try {
+      aplicarRespuesta(await api.detenerFuenteURL(), false)
+    } catch (e) {
+      $q.notify({ type: 'negative', message: e instanceof ApiError ? e.message : t('fuente.error_detener') })
+    } finally {
+      accion.value = false
+    }
+  })
+}
+</script>
+
+<template>
+  <q-card v-if="form" flat bordered class="q-mb-md">
+    <div class="cabecera-tarjeta row items-center no-wrap q-gutter-x-sm">
+      <q-icon :name="iVincular" size="20px" aria-hidden="true" />
+      <span class="ss-t-16 titulo-texto col">{{ t('fuente.titulo') }}</span>
+      <ChipEstado tam="sm" :tono="chipEstado.tono" :texto="chipEstado.texto" />
+      <q-btn flat dense round :icon="abierto ? iPlegar : iDesplegarSeccion"
+             :aria-label="abierto ? t('fuente.plegar') : t('fuente.desplegar')" @click="abierto = !abierto" />
+    </div>
+
+    <q-card-section v-show="abierto" class="q-gutter-y-md">
+      <div class="ss-t-14 ss-muted">{{ t('fuente.explicacion') }}</div>
+
+      <q-banner v-if="!tools.ffmpeg || faltaYtDlp" dense rounded class="aviso-herramientas">
+        <template #avatar><q-icon :name="iAviso" /></template>
+        <span v-if="!tools.ffmpeg">{{ t('fuente.falta_ffmpeg') }}</span>
+        <span v-else>{{ t('fuente.falta_ytdlp') }}</span>
+      </q-banner>
+
+      <div v-if="run?.state === 'waiting' && run.wait_until" class="ss-t-14">
+        {{ t('fuente.esperando_hasta', { hora: formatearFecha(run.wait_until, { timeStyle: 'short' }) }) }}
+      </div>
+      <div v-if="activa && run.switches" class="ss-t-14 ss-muted">
+        {{ t('fuente.cambios', { n: run.switches }) }}
+      </div>
+
+      <!-- La lista: el orden es la prioridad. -->
+      <div class="column q-gutter-y-sm">
+        <div v-for="(s, i) in form.sources" :key="i" class="fila-fuente row items-start no-wrap q-gutter-x-sm">
+          <div class="prioridad ss-t-14 ss-muted ss-tabular">{{ i + 1 }}</div>
+          <div class="col row q-col-gutter-sm">
+            <div class="col-12 col-sm-4">
+              <q-input v-model="s.name" outlined dense maxlength="80" :disable="activa"
+                       :label="i === 0 ? t('fuente.nombre_principal') : t('fuente.nombre_respaldo')" @update:model-value="marcar" />
+            </div>
+            <div class="col-12 col-sm-8">
+              <q-input v-model="s.url" outlined dense :disable="activa" :label="t('fuente.url')"
+                       placeholder="https://www.youtube.com/@canal/live" @update:model-value="marcar" />
+            </div>
+            <div v-if="estadoFuente(i)" class="col-12 row items-center q-gutter-x-sm estado-fuente">
+              <ChipEstado tam="sm" :tono="estadoFuente(i).on_air ? 'emitiendo' : TONO_FUENTE[estadoFuente(i).status]"
+                          :texto="estadoFuente(i).on_air ? t('fuente.al_aire') : t(`fuente.s_${estadoFuente(i).status}`)" />
+              <span v-if="estadoFuente(i).title" class="ss-t-12 ss-muted ellipsis col">{{ estadoFuente(i).title }}</span>
+              <span v-if="estadoFuente(i).last_error" class="ss-t-12 texto-error ellipsis col" :title="estadoFuente(i).last_error">
+                {{ estadoFuente(i).last_error }}
+              </span>
+            </div>
+          </div>
+          <div class="column botones-fila">
+            <q-btn flat dense round size="sm" :icon="iPlegar" :disable="activa || i === 0"
+                   :aria-label="t('fuente.subir')" @click="mover(i, -1)" />
+            <q-btn flat dense round size="sm" :icon="iDesplegarSeccion" :disable="activa || i === form.sources.length - 1"
+                   :aria-label="t('fuente.bajar')" @click="mover(i, 1)" />
+          </div>
+          <q-btn flat dense round size="sm" :icon="iBorrar" :disable="activa" :aria-label="t('fuente.quitar')" @click="quitar(i)" />
+        </div>
+        <div>
+          <q-btn outline no-caps size="md" :icon="iMas" :label="t('fuente.anadir')" :disable="activa || form.sources.length >= 8"
+                 @click="anadir" />
+        </div>
+      </div>
+
+      <q-expansion-item dense dense-toggle switch-toggle-side :icon="iAjustes" :label="t('fuente.ajustes')" header-class="ss-t-14">
+        <div class="row q-col-gutter-sm q-pt-sm">
+          <div class="col-6 col-sm-4">
+            <q-input v-model.number="form.wait_minutes" type="number" outlined dense min="0" max="1440"
+                     :label="t('fuente.espera_inicio')" :hint="t('fuente.espera_inicio_ayuda')" @update:model-value="marcar" />
+          </div>
+          <div class="col-6 col-sm-4">
+            <q-input v-model.number="form.stall_seconds" type="number" outlined dense min="3" max="300"
+                     :label="t('fuente.congelamiento')" :hint="t('fuente.congelamiento_ayuda')" @update:model-value="marcar" />
+          </div>
+          <div class="col-6 col-sm-4">
+            <q-input v-model.number="form.end_grace_seconds" type="number" outlined dense min="10" max="86400"
+                     :label="t('fuente.gracia')" :hint="t('fuente.gracia_ayuda')" @update:model-value="marcar" />
+          </div>
+          <div class="col-6 col-sm-4">
+            <q-input v-model.number="form.poll_seconds" type="number" outlined dense min="5" max="600"
+                     :label="t('fuente.consulta')" @update:model-value="marcar" />
+          </div>
+          <div class="col-6 col-sm-4">
+            <q-select v-model="form.max_height" :options="ALTURAS" outlined dense :label="t('fuente.resolucion')"
+                      :option-label="(h) => `${h}p`" @update:model-value="marcar" />
+          </div>
+          <div class="col-12 col-sm-4 row items-center">
+            <q-toggle v-model="form.return_to_primary" :label="t('fuente.regresar')" @update:model-value="marcar" />
+          </div>
+        </div>
+      </q-expansion-item>
+
+      <div class="row items-center q-gutter-sm">
+        <q-space />
+        <q-btn v-if="!activa" outline no-caps :loading="guardando" :disable="!cambios" :label="t('fuente.guardar')" @click="guardar" />
+        <q-btn v-if="!activa" unelevated no-caps color="primary" :icon="iAlAire" :loading="accion"
+               :disable="!form.sources.some((s) => s.url.trim()) || !tools.ffmpeg" :label="t('fuente.iniciar')" @click="iniciar" />
+        <q-btn v-else unelevated no-caps color="negative" :icon="iTerminar" :loading="accion"
+               :label="t('fuente.detener_boton')" @click="detener" />
+      </div>
+    </q-card-section>
+  </q-card>
+</template>
+
+<style scoped>
+/* Patrón de cabecera de tarjeta (spec v1.1 §3.3), repetido a propósito en cada componente. */
+.cabecera-tarjeta {
+  padding: var(--ss-space-3) var(--ss-space-4);
+  border-bottom: 1px solid var(--ss-border);
+}
+.titulo-texto { font-weight: 600; }
+.prioridad { width: 1.5em; padding-top: 10px; text-align: right; flex: none; }
+.botones-fila { flex: none; }
+.estado-fuente { min-width: 0; }
+.texto-error { color: var(--ss-danger-fg); }
+.aviso-herramientas { border: 1px solid var(--ss-warn); color: var(--ss-fg); background: var(--ss-surface-2); }
+</style>
