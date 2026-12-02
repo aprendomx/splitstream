@@ -140,6 +140,12 @@ export const api = {
   sesiones: (limit = 50, before = 0) => pedir('GET', `/api/sessions?limit=${limit}&before=${before}`),
   sesion: (id) => pedir('GET', `/api/sessions/${id}`),
 
+  // Fuente por URL: Splitstream va a buscar el video en vez de esperar a OBS.
+  fuenteURL: () => pedir('GET', '/api/url-source'),
+  guardarFuenteURL: (cfg) => pedir('PUT', '/api/url-source', cfg),
+  iniciarFuenteURL: () => pedir('POST', '/api/url-source/start'),
+  detenerFuenteURL: () => pedir('POST', '/api/url-source/stop'),
+
   ajustesGrabacion: () => pedir('GET', '/api/recording/settings'),
   editarAjustesGrabacion: (patch) => pedir('PATCH', '/api/recording/settings', patch),
   grabaciones: (sessionId = 0, limit = 50, before = 0) =>
