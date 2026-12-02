@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strings"
 	"sync"
@@ -38,6 +39,7 @@ import (
 	"github.com/aprendomx/splitstream/internal/platforms/tokens"
 	"github.com/aprendomx/splitstream/internal/platforms/twitch"
 	"github.com/aprendomx/splitstream/internal/platforms/youtube"
+	"github.com/aprendomx/splitstream/internal/pull"
 	"github.com/aprendomx/splitstream/internal/relay"
 	"github.com/aprendomx/splitstream/internal/rtmpio"
 	"github.com/aprendomx/splitstream/internal/sinks"
@@ -515,6 +517,30 @@ func run(ctx context.Context, out io.Writer) error {
 		panelFS = nil
 	}
 
+	// Fuente por URL: el supervisor que va a buscar el video con ffmpeg (y yt-dlp para
+	// YouTube) en vez de esperar a OBS. Sus eventos van al mismo registro que los del
+	// motor, así que llegan al panel y a los webhooks sin más.
+	fuenteURL := pull.New(pull.Deps{
+		Engine:   engine,
+		Resolver: pull.YtDlp{Path: cfg.YtDlpPath},
+		Runner:   pull.FFmpeg{Path: cfg.FFmpegPath},
+		Logger:   logger,
+		Events: func(level, kind, msg string) {
+			ev := store.Event{Level: store.Level(level), Kind: kind, Message: msg}
+			if id := engine.SessionID(); id != 0 {
+				ev.SessionID = &id
+			}
+			if _, err := db.LogEvent(context.Background(), ev); err != nil {
+				logger.Error("no se pudo registrar el evento de la fuente por URL", "kind", kind, "err", err)
+			}
+		},
+	})
+	herramientasURL := func() (bool, bool) {
+		_, errF := exec.LookPath(cfg.FFmpegPath)
+		_, errY := exec.LookPath(cfg.YtDlpPath)
+		return errF == nil, errY == nil
+	}
+
 	api, err := httpapi.New(httpapi.Config{
 		DB:             db,
 		Cipher:         cipher,
@@ -523,6 +549,8 @@ func run(ctx context.Context, out io.Writer) error {
 		Sinks:          factory,
 		Tester:         factory,
 		Recorder:       factory,
+		URLSource:      fuenteURL,
+		URLSourceTools: herramientasURL,
 		RecordingsDir:  cfg.RecordingsDir,
 		Webhooks:       webhooks,
 		MasterKey:      cfg.MasterKey,
@@ -679,6 +707,10 @@ func run(ctx context.Context, out io.Writer) error {
 	// navegador: un WebSocket secuestrado no se entera de httpSrv.Shutdown ni de la
 	// cancelación del contexto de la petición, así que sin esto seguiría publicando.
 	api.DisconnectCameras()
+
+	// Lo mismo para la fuente por URL: Stop mata ffmpeg y espera a que el supervisor
+	// cierre su sesión, que es lo que WaitIdle va a comprobar.
+	fuenteURL.Stop()
 
 	// Cerrar la ingesta corta los sockets, pero go-rtmp atiende cada conexión en su
 	// propia goroutine y esa todavía tiene que disparar OnPublishEnd, que cierra la

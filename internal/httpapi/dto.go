@@ -232,8 +232,8 @@ type sessionDTO struct {
 	Width      *int       `json:"width"`
 	Height     *int       `json:"height"`
 	BitrateBPS *int       `json:"bitrate_bps"`
-	// Source dice de dónde viene la sesión: "rtmp" (OBS) o "browser" (la cámara del
-	// panel). Vacío cuando Live es false.
+	// Source dice de dónde viene la sesión: "rtmp" (OBS), "browser" (la cámara del
+	// panel) o "url" (la fuente por URL). Vacío cuando Live es false.
 	Source string `json:"source"`
 }
 

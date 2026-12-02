@@ -53,6 +53,11 @@ type Config struct {
 	// por la misma razón que el archivo de clave: lo que hay que respaldar o mover va
 	// junto.
 	RecordingsDir string
+	// FFmpegPath y YtDlpPath son los ejecutables que usa la fuente por URL. Por defecto se
+	// buscan en el PATH; la variable sirve cuando el servicio corre con un PATH mínimo
+	// (systemd, launchd) y no los encuentra.
+	FFmpegPath string
+	YtDlpPath  string
 	// TLSDomain enciende el TLS integrado con Let's Encrypt para ese dominio y solo ese.
 	// Vacío: el binario sirve HTTP y el TLS, si lo hay, lo termina un proxy (spec §12).
 	TLSDomain string
@@ -110,6 +115,8 @@ func (c Config) LogValue() slog.Value {
 		slog.Int("retention_days", c.RetentionDays),
 		slog.Int("retention_max_events", c.RetentionMaxEvents),
 		slog.String("recordings_dir", c.RecordingsDir),
+		slog.String("ffmpeg", c.FFmpegPath),
+		slog.String("yt_dlp", c.YtDlpPath),
 		slog.String("tls_domain", c.TLSDomain),
 		slog.String("tls_cert_file", c.TLSCertFile),
 		slog.String("tls_redirect_addr", c.TLSRedirectAddr),
@@ -289,6 +296,8 @@ func LoadFrom(lookup func(string) (string, bool)) (*Config, error) {
 		UpdateCheck:  get("SPLITSTREAM_UPDATE_CHECK", "true") != "false",
 	}
 	cfg.RecordingsDir = get("SPLITSTREAM_RECORDINGS_DIR", filepath.Join(filepath.Dir(cfg.DBPath), "recordings"))
+	cfg.FFmpegPath = get("SPLITSTREAM_FFMPEG", "ffmpeg")
+	cfg.YtDlpPath = get("SPLITSTREAM_YTDLP", "yt-dlp")
 	cfg.TLSCacheDir = get("SPLITSTREAM_TLS_CACHE_DIR", filepath.Join(filepath.Dir(cfg.DBPath), "tls-cache"))
 	if conTLS {
 		if v := get("SPLITSTREAM_TLS_REDIRECT_ADDR", ":80"); v != "none" {
