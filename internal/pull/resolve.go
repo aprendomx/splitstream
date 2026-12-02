@@ -28,6 +28,10 @@ type Resolved struct {
 	// MediaURL es lo que se le pasa a ffmpeg: el manifiesto HLS de YouTube, o la propia
 	// URL si ya era un flujo directo.
 	MediaURL string
+	// AudioURL, si no está vacío, es un segundo manifiesto con el audio: YouTube sirve
+	// muchos directos con video y audio en HLS separados, sin ningún formato que los
+	// traiga juntos, y entonces MediaURL solo tiene el video.
+	AudioURL string
 	// VideoID identifica la emisión concreta. Con él la sesión se queda con LA emisión
 	// que estaba al aire: si el canal de respaldo empieza otro directo más tarde, no
 	// cuenta como la misma (ver Supervisor).
@@ -105,10 +109,17 @@ func (y YtDlp) Resolve(ctx context.Context, rawURL, pinned string, maxHeight int
 	if h <= 0 {
 		h = 1080
 	}
-	// Se pide un formato con video H.264 y audio ya juntos: es lo único que llega a las
-	// plataformas sin recodificar. Los directos de YouTube los sirven así por HLS.
+	// El video tiene que ser H.264: es lo único que llega a las plataformas sin
+	// recodificar. Primero se pide video y audio por separado, en HLS: muchos directos
+	// de YouTube ya solo se sirven así (formatos «video only» y «audio only», ninguno
+	// combinado), y ffmpeg los junta (runner.go). Si el directo sí trae un formato
+	// combinado, cualquiera de las alternativas siguientes lo toma.
 	formato := fmt.Sprintf(
-		"best[vcodec^=avc1][acodec!=none][height<=%[1]d][protocol*=m3u8]/best[vcodec^=avc1][acodec!=none][height<=%[1]d]/best[height<=%[1]d]/best",
+		"bv*[vcodec^=avc1][height<=%[1]d][protocol*=m3u8]+ba[protocol*=m3u8]"+
+			"/b[vcodec^=avc1][acodec!=none][height<=%[1]d][protocol*=m3u8]"+
+			"/bv*[vcodec^=avc1][height<=%[1]d]+ba"+
+			"/b[vcodec^=avc1][acodec!=none][height<=%[1]d]"+
+			"/b[height<=%[1]d]/b",
 		h)
 	path := y.Path
 	if path == "" {
@@ -119,7 +130,10 @@ func (y YtDlp) Resolve(ctx context.Context, rawURL, pinned string, maxHeight int
 	cmd := exec.CommandContext(ctx, path, //nolint:gosec // G204: ver arriba
 		"--no-warnings", "--no-playlist", "--ignore-config", "--no-progress",
 		"-f", formato,
-		"--print", "%(id)s\t%(live_status)s\t%(url)s\t%(title)s",
+		// Dos líneas de metadatos y después una URL por formato elegido: una si es
+		// combinado, dos (video y audio, en ese orden) si van separados.
+		"--print", "%(id)s\t%(live_status)s\t%(title)s",
+		"--print", "%(urls)s",
 		"--", target)
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
@@ -142,16 +156,32 @@ func (y YtDlp) Resolve(ctx context.Context, rawURL, pinned string, maxHeight int
 	return parseYtDlp(out.String(), pinned)
 }
 
-// parseYtDlp interpreta la línea que --print escribe.
+// parseYtDlp interpreta lo que escriben los dos --print: una línea «id, estado,
+// título» separada por tabuladores y, debajo, una URL por formato elegido.
 func parseYtDlp(salida, pinned string) (Resolved, error) {
-	linea := ultimaLinea(salida)
-	partes := strings.SplitN(linea, "\t", 4)
-	if len(partes) < 3 {
+	var lineas []string
+	for _, l := range strings.Split(strings.ReplaceAll(salida, "\r\n", "\n"), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			lineas = append(lineas, l)
+		}
+	}
+	meta := -1
+	for i, l := range lineas {
+		if strings.Count(l, "\t") >= 2 {
+			meta = i
+			break
+		}
+	}
+	if meta < 0 {
 		return Resolved{Status: StatusError}, fmt.Errorf("yt-dlp devolvió algo inesperado")
 	}
-	r := Resolved{VideoID: partes[0], MediaURL: partes[2]}
-	if len(partes) == 4 {
-		r.Title = partes[3]
+	partes := strings.SplitN(lineas[meta], "\t", 3)
+	r := Resolved{VideoID: partes[0], Title: partes[2]}
+	var urls []string
+	for _, l := range lineas[meta+1:] {
+		if strings.Contains(l, "://") {
+			urls = append(urls, l)
+		}
 	}
 	switch partes[1] {
 	case "is_live":
@@ -168,7 +198,15 @@ func parseYtDlp(salida, pinned string) (Resolved, error) {
 		}
 	}
 	if r.Status != StatusLive {
-		r.MediaURL = ""
+		return r, nil
+	}
+	switch len(urls) {
+	case 1:
+		r.MediaURL = urls[0]
+	case 2:
+		r.MediaURL, r.AudioURL = urls[0], urls[1]
+	default:
+		return Resolved{Status: StatusError}, fmt.Errorf("yt-dlp no devolvió las URLs del directo")
 	}
 	return r, nil
 }

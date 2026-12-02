@@ -6,15 +6,18 @@ func TestParseYtDlp(t *testing.T) {
 	casos := []struct {
 		nombre, salida, pinned string
 		status                 LiveStatus
-		url                    string
+		video, audio           string
 	}{
-		{"en vivo", "abc123\tis_live\thttps://manifest/x.m3u8\tMañanera", "", StatusLive, "https://manifest/x.m3u8"},
-		{"terminó", "abc123\twas_live\thttps://vod/x\tMañanera", "abc123", StatusEnded, ""},
-		{"post_live", "abc123\tpost_live\thttps://vod/x\tMañanera", "abc123", StatusEnded, ""},
-		{"programado", "abc123\tis_upcoming\tNA\tMañanera", "", StatusOffline, ""},
-		{"video normal fijado", "abc123\tnot_live\thttps://vod/x\tX", "abc123", StatusEnded, ""},
-		{"video normal sin fijar", "abc123\tnot_live\thttps://vod/x\tX", "", StatusOffline, ""},
-		{"avisos antes", "WARNING: algo\nabc123\tis_live\thttps://m/x.m3u8\tT", "", StatusLive, "https://m/x.m3u8"},
+		{"combinado", "abc123\tis_live\tMañanera\nhttps://m/x.m3u8\n", "", StatusLive, "https://m/x.m3u8", ""},
+		{"video y audio separados", "abc123\tis_live\tMañanera\nhttps://m/v.m3u8\nhttps://m/a.m3u8\n", "",
+			StatusLive, "https://m/v.m3u8", "https://m/a.m3u8"},
+		{"terminó", "abc123\twas_live\tMañanera\nhttps://vod/x\n", "abc123", StatusEnded, "", ""},
+		{"post_live", "abc123\tpost_live\tMañanera\nhttps://vod/x\n", "abc123", StatusEnded, "", ""},
+		{"programado", "abc123\tis_upcoming\tMañanera\nNA\n", "", StatusOffline, "", ""},
+		{"video normal fijado", "abc123\tnot_live\tX\nhttps://vod/x\n", "abc123", StatusEnded, "", ""},
+		{"video normal sin fijar", "abc123\tnot_live\tX\nhttps://vod/x\n", "", StatusOffline, "", ""},
+		{"avisos antes", "WARNING: algo\nabc123\tis_live\tT\nhttps://m/x.m3u8\n", "", StatusLive, "https://m/x.m3u8", ""},
+		{"título con tabulador", "abc123\tis_live\tUno\tDos\nhttps://m/x.m3u8\n", "", StatusLive, "https://m/x.m3u8", ""},
 	}
 	for _, c := range casos {
 		t.Run(c.nombre, func(t *testing.T) {
@@ -22,13 +25,16 @@ func TestParseYtDlp(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if r.Status != c.status || r.MediaURL != c.url || r.VideoID != "abc123" {
-				t.Errorf("= %+v, quería status %s url %q", r, c.status, c.url)
+			if r.Status != c.status || r.MediaURL != c.video || r.AudioURL != c.audio || r.VideoID != "abc123" {
+				t.Errorf("= %+v, quería status %s video %q audio %q", r, c.status, c.video, c.audio)
 			}
 		})
 	}
 	if _, err := parseYtDlp("basura", ""); err == nil {
 		t.Error("una salida sin tabuladores debería ser un error")
+	}
+	if _, err := parseYtDlp("abc\tis_live\tT\n", ""); err == nil {
+		t.Error("un directo sin URLs debería ser un error")
 	}
 }
 
