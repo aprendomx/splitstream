@@ -44,6 +44,7 @@ var ErrSessionInProgress = errors.New("ya hay una publicación en curso")
 const (
 	SourceRTMP    = "rtmp"    // OBS o cualquier publisher RTMP
 	SourceBrowser = "browser" // la cámara del navegador por /api/camera/ws
+	SourceURL     = "url"     // la fuente por URL (internal/pull): Splitstream va a buscar el video
 )
 
 // EngineConfig son los datos para construir el motor.
@@ -175,6 +176,13 @@ func (e *Engine) StartLocalSession() error {
 	return e.startSession(SourceBrowser, "browser", "la cámara del navegador conectó")
 }
 
+// StartURLSession abre una sesión para la fuente por URL (internal/pull). Como la cámara,
+// no pasa por el validador: la arranca el propio servidor por orden de alguien con sesión
+// en el panel. Se cierra con el mismo OnPublishEnd.
+func (e *Engine) StartURLSession() error {
+	return e.startSession(SourceURL, "url", "la fuente por URL empezó a emitir")
+}
+
 // startSession es lo común a las dos entradas: abre la sesión en la base, arranca los
 // sinks del proveedor y deja constancia. Vuelve a comprobar que no haya sesión porque
 // OnPublishStart soltó el mutex para validar, y toma arrancando bajo el MISMO candado que
@@ -293,8 +301,8 @@ type LiveSession struct {
 	Width      int
 	Height     int
 	BitrateBPS int
-	// Source es SourceRTMP o SourceBrowser: el panel enseña de dónde viene lo que está
-	// en el aire y deshabilita la otra entrada.
+	// Source es SourceRTMP, SourceBrowser o SourceURL: el panel enseña de dónde viene lo
+	// que está en el aire y deshabilita las otras entradas.
 	Source string
 }
 

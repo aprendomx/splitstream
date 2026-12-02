@@ -13,6 +13,7 @@ import ChipEstado from '@/components/ChipEstado.vue'
 import VistaPrevia from '@/components/VistaPrevia.vue'
 import RegistroEventos from '@/components/RegistroEventos.vue'
 import TituloEnVivo from '@/components/TituloEnVivo.vue'
+import FuenteURL from '@/components/FuenteURL.vue'
 import Chat from '@/components/Chat.vue'
 
 const $q = useQuasar()
@@ -391,6 +392,7 @@ async function rotarClave() {
             <span v-else>{{ t('panel.resolucion_pendiente') }}</span>
             · {{ bitrateLegible(panel.sesion.bitrate_bps) }}
             <span v-if="tiempoEmitiendo"> · {{ tiempoEmitiendo }}</span>
+            <span v-if="panel.sesion?.source === 'url'"> · {{ t('panel.origen_url') }}</span>
           </template>
           <template v-else>{{ t('panel.arranca_obs') }}</template>
         </div>
@@ -445,6 +447,8 @@ async function rotarClave() {
 
     <VistaPrevia v-if="verPrevia" @cerrar="cerrarPrevia" />
     <Chat v-if="verChat" @cerrar="verChat = false" />
+
+    <FuenteURL />
 
     <TituloEnVivo />
 

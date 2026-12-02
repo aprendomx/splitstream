@@ -47,7 +47,7 @@ func TestOpenCreatesSchema(t *testing.T) {
 	}
 	sort.Strings(got)
 
-	want := []string{"chat_messages", "destination_accounts", "destination_broadcasts", "destination_logos", "destinations", "events", "platform_accounts", "quota_usage", "recording_settings", "recordings", "sessions", "settings", "webhooks"}
+	want := []string{"chat_messages", "destination_accounts", "destination_broadcasts", "destination_logos", "destinations", "events", "platform_accounts", "quota_usage", "recording_settings", "recordings", "sessions", "settings", "url_source_settings", "url_sources", "webhooks"}
 	if len(got) != len(want) {
 		t.Fatalf("tablas = %v, quería %v", got, want)
 	}

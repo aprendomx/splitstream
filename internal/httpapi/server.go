@@ -122,6 +122,11 @@ type Config struct {
 	// Recorder construye el sink de grabación al encenderla en caliente. Nil en los tests
 	// que no la ejercitan.
 	Recorder RecorderBuilder
+	// URLSource gobierna la fuente por URL (internal/pull). Nil en los tests que no la
+	// ejercitan: arrancarla responde 409 en vez de entrar en pánico.
+	URLSource URLSourceController
+	// URLSourceTools dice si el servidor encuentra ffmpeg y yt-dlp.
+	URLSourceTools URLSourceTools
 	// RecordingsDir es el directorio raíz de las grabaciones: de ahí sale lo que enseña
 	// GET /api/recording/settings y lo que sirve la descarga.
 	RecordingsDir string
@@ -256,6 +261,9 @@ type Server struct {
 	// de que main.go espere WaitIdle.
 	cameraCtx     context.Context
 	cancelCameras context.CancelFunc
+	// urlSource y urlTools son la fuente por URL (urlsource.go).
+	urlSource URLSourceController
+	urlTools  URLSourceTools
 }
 
 func New(cfg Config) (*Server, error) {
@@ -298,6 +306,8 @@ func New(cfg Config) (*Server, error) {
 		now:           time.Now,
 		cameraCtx:     cameraCtx,
 		cancelCameras: cancelCameras,
+		urlSource:     cfg.URLSource,
+		urlTools:      cfg.URLSourceTools,
 	}
 	if _, puerto, err := net.SplitHostPort(cfg.RTMPAddr); err == nil {
 		s.rtmpPort = puerto
@@ -423,6 +433,10 @@ func (s *Server) rutas() []ruta {
 		protegida("GET", "/api/accounts", s.handleListAccounts, "accounts", "Lista las cuentas vinculadas y su estado"),
 		protegida("DELETE", "/api/accounts/{id}", s.handleDeleteAccount, "accounts", "Desvincula una cuenta y olvida sus tokens"),
 		protegida("POST", "/api/live/title", s.handleLiveTitle, "live", "Cambia el título y la categoría en las plataformas de los destinos indicados"),
+		protegida("GET", "/api/url-source", s.handleGetURLSource, "url-source", "Configuración y estado de la fuente por URL, y si el servidor tiene ffmpeg y yt-dlp"),
+		protegida("PUT", "/api/url-source", s.handlePutURLSource, "url-source", "Guarda la lista de fuentes por URL y sus ajustes"),
+		protegida("POST", "/api/url-source/start", s.handleStartURLSource, "url-source", "Arma la fuente por URL: espera a que alguna fuente esté en vivo y empieza a emitir"),
+		protegida("POST", "/api/url-source/stop", s.handleStopURLSource, "url-source", "Detiene la fuente por URL y cierra su sesión"),
 
 		// Chat de la sesión: en vivo por WebSocket, e historial paginado por sesión.
 		protegida("GET", "/api/chat/ws", s.handleChatWS, "chat", "Canal WebSocket con el chat unificado de la sesión en vivo"),
