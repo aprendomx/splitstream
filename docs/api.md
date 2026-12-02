@@ -64,6 +64,15 @@ del panel y `sí (o token)` acepta además el token del recolector de métricas.
 | GET | `/api/ingest` | sí | Datos de la ingesta RTMP, con la clave enmascarada |
 | POST | `/api/ingest/rotate-key` | sí | Genera una clave de ingesta nueva y, si se pide, corta la publicación en curso |
 
+### url-source — Fuente por URL
+
+| Método | Ruta | Sesión | Qué hace |
+| --- | --- | --- | --- |
+| GET | `/api/url-source` | sí | Configuración y estado de la fuente por URL, y si el servidor tiene ffmpeg y yt-dlp |
+| PUT | `/api/url-source` | sí | Guarda la lista de fuentes por URL y sus ajustes |
+| POST | `/api/url-source/start` | sí | Arma la fuente por URL: espera a que alguna fuente esté en vivo y empieza a emitir |
+| POST | `/api/url-source/stop` | sí | Detiene la fuente por URL y cierra su sesión |
+
 ### destinations — Destinos
 
 | Método | Ruta | Sesión | Qué hace |
@@ -580,6 +589,71 @@ Los cuerpos de petición y de respuesta, leídos de los tipos Go.
 | `available` | bool | no |
 | `latest` | string | no |
 | `url` | string | no |
+
+### urlSourceDTO
+
+| Campo | Tipo | Opcional |
+| --- | --- | --- |
+| `settings` | urlSourceSettingsDTO | no |
+| `run` | urlSourceRunDTO | no |
+| `tools` | urlSourceToolsDTO | no |
+
+### urlSourceItemDTO
+
+| Campo | Tipo | Opcional |
+| --- | --- | --- |
+| `name` | string | no |
+| `url` | string | no |
+
+### urlSourceRunDTO
+
+| Campo | Tipo | Opcional |
+| --- | --- | --- |
+| `state` | string | no |
+| `current` | int | no |
+| `started_at` | time (RFC 3339) | sí |
+| `wait_until` | time (RFC 3339) | sí |
+| `switches` | int | no |
+| `sources` | []urlSourceStateDTO | no |
+
+### urlSourceSettingsDTO
+
+| Campo | Tipo | Opcional |
+| --- | --- | --- |
+| `stall_seconds` | int | no |
+| `end_grace_seconds` | int | no |
+| `wait_minutes` | int | no |
+| `poll_seconds` | int | no |
+| `return_to_primary` | bool | no |
+| `max_height` | int | no |
+| `sources` | []urlSourceItemDTO | no |
+
+### urlSourceStartRequest
+
+| Campo | Tipo | Opcional |
+| --- | --- | --- |
+| `wait_minutes` | int | sí |
+
+### urlSourceStateDTO
+
+| Campo | Tipo | Opcional |
+| --- | --- | --- |
+| `name` | string | no |
+| `url` | string | no |
+| `status` | string | no |
+| `video_id` | string | no |
+| `title` | string | no |
+| `pinned` | bool | no |
+| `on_air` | bool | no |
+| `last_error` | string | no |
+| `checked_at` | time (RFC 3339) | sí |
+
+### urlSourceToolsDTO
+
+| Campo | Tipo | Opcional |
+| --- | --- | --- |
+| `ffmpeg` | bool | no |
+| `yt_dlp` | bool | no |
 
 ### webhookCreate
 

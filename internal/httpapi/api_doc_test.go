@@ -34,8 +34,9 @@ var dtosDocumentados = []any{
 	recordingDTO{}, recordingSettingsDTO{}, recordingSettingsPatch{}, recordingStatusDTO{},
 	reorderRequest{}, rotateKeyRequest{}, rotateKeyResponse{}, sessionDTO{},
 	sessionDetailDTO{}, sessionSummaryDTO{}, setupEstadoDTO{}, setupRequest{}, statusDTO{},
-	testSkippedDTO{}, toggleAllRequest{}, updateDTO{}, webhookCreate{}, webhookDTO{},
-	webhookPatch{},
+	testSkippedDTO{}, toggleAllRequest{}, updateDTO{}, urlSourceDTO{}, urlSourceItemDTO{},
+	urlSourceRunDTO{}, urlSourceSettingsDTO{}, urlSourceStartRequest{}, urlSourceStateDTO{},
+	urlSourceToolsDTO{}, webhookCreate{}, webhookDTO{}, webhookPatch{},
 }
 
 // TestAPIContractDocIsCurrent: docs/api.md es el contrato público y se genera desde la
@@ -135,6 +136,7 @@ var gruposDeRutas = []struct{ Clave, Titulo string }{
 	{"health", "Salud"},
 	{"metrics", "Métricas"},
 	{"ingest", "Ingesta"},
+	{"url-source", "Fuente por URL"},
 	{"destinations", "Destinos"},
 	{"live", "Estado y emisión en curso"},
 	{"platforms", "Plataformas y autorización"},
