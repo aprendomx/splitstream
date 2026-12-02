@@ -197,6 +197,52 @@ Tres cosas que conviene saber antes:
 Si OBS está emitiendo, el botón queda deshabilitado con el aviso «Ya hay una emisión en
 curso», y al revés: mientras la cámara emite, OBS es rechazado.
 
+### Retransmitir una URL, sin OBS (con respaldo)
+
+La tarjeta **Fuente por URL** del panel hace que Splitstream vaya a buscar el video él
+mismo: un directo de YouTube (el canal con `/live` al final, o el enlace del video), un
+HLS (`.m3u8`), un RTMP ajeno o un SRT. Lo copia sin recodificar y lo reparte a tus canales
+igual que si viniera de OBS. Es para retransmitir algo que ya está al aire en otra parte.
+
+La lista va **en orden de prioridad**: la primera es la principal y las demás son
+respaldos. Mientras emite:
+
+- Si la fuente al aire **se congela** —pasan los segundos de «Sin video antes de cambiar»
+  sin un fotograma— o **se cae**, pasa a la siguiente que esté en vivo. Los canales no se
+  cortan: la conexión con cada plataforma sigue abierta y lo que ve tu público es un salto
+  de imagen, no un «la transmisión terminó».
+- Con **Regresar a la principal cuando vuelva**, si una fuente de más prioridad vuelve a
+  estar en vivo, regresa a ella.
+- Cada fuente se queda con **la emisión que estaba transmitiendo**. Si el canal de
+  respaldo empieza otro directo más tarde, no cuenta como la misma: así la sesión no se
+  queda pegada a lo que ese canal transmita después.
+- La sesión **termina sola** cuando todas las emisiones fijadas acabaron, o cuando pasa
+  «Sin fuentes antes de terminar» sin video de ninguna. También puedes pulsar **Detener**.
+
+**Armarla antes de la hora.** Pulsa **Iniciar** aunque todavía no haya nada en vivo: la
+tarjeta se queda en «Esperando a que empiece» y arranca en cuanto alguna fuente sale al
+aire, hasta los minutos de «Espera al iniciar». Para dejarla armada todos los días sin
+abrir el panel, basta un `cron` o un `launchd` que llame a la API (ver
+[`api.md`](api.md)):
+
+```bash
+curl -c /tmp/ss.cookie -H 'Content-Type: application/json' \
+     -d '{"password":"…"}' http://localhost:8080/api/auth/login
+curl -b /tmp/ss.cookie -X POST http://localhost:8080/api/url-source/start
+```
+
+**Lo que necesita el servidor.** `ffmpeg` siempre, y `yt-dlp` para las fuentes de YouTube
+(un HLS o RTMP directo no lo necesita). En Mac: `brew install ffmpeg yt-dlp`. Si el
+servicio corre con un `PATH` mínimo y no los encuentra, indica su ruta con
+`SPLITSTREAM_FFMPEG` y `SPLITSTREAM_YTDLP`. La tarjeta avisa si falta alguno. La imagen de
+Docker no los incluye.
+
+Cada cambio de fuente queda en el registro (`url_source_lost`, `url_source_failover`,
+`url_source_ended`…), así que llega también a tus [avisos](#13-avisos).
+
+Mientras la fuente por URL emite, OBS y la cámara son rechazados con «Ya hay una emisión
+en curso», como entre ellos.
+
 ---
 
 ## 4. Qué significa cada estado

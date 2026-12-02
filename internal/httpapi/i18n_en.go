@@ -60,6 +60,26 @@ var traducciones = map[string]string{
 	"grabación no encontrada":                            "recording not found",
 	"la grabación está en curso":                         "the recording is in progress",
 
+	// ---- internal/store/url_source.go ----
+	"el tiempo sin video antes de cambiar de fuente debe estar entre 3 y 300 segundos": "the time without video before switching sources must be between 3 and 300 seconds",
+	"la espera antes de terminar debe estar entre 10 segundos y 24 horas":              "the wait before ending must be between 10 seconds and 24 hours",
+	"la espera al iniciar debe estar entre 0 y 1440 minutos":                           "the wait on start must be between 0 and 1440 minutes",
+	"el intervalo de consulta debe estar entre 5 y 600 segundos":                       "the polling interval must be between 5 and 600 seconds",
+	"la resolución máxima debe estar entre 144 y 4320":                                 "the maximum resolution must be between 144 and 4320",
+	"caben como máximo {0} fuentes":                                                    "at most {0} sources fit",
+	"cada fuente necesita una URL":                                                     "every source needs a URL",
+	"la URL de la fuente es demasiado larga":                                           "the source URL is too long",
+	"el nombre de la fuente admite como máximo {0} caracteres":                         "the source name takes at most {0} characters",
+
+	// ---- internal/httpapi/urlsource.go ----
+	"la fuente {0} no tiene una URL válida: usa https://, rtmp:// o srt://": "source {0} does not have a valid URL: use https://, rtmp:// or srt://",
+	"la fuente por URL no está disponible en este servidor":                 "the URL source is not available on this server",
+	"no hay fuentes configuradas: añade al menos una URL":                   "no sources are configured: add at least one URL",
+	"falta ffmpeg en el servidor: instálalo para usar la fuente por URL":    "ffmpeg is missing on the server: install it to use the URL source",
+	"falta yt-dlp en el servidor: hace falta para las fuentes de YouTube":   "yt-dlp is missing on the server: it is needed for YouTube sources",
+	"la fuente por URL ya está en marcha":                                   "the URL source is already running",
+	"no se pudo arrancar la fuente por URL":                                 "the URL source could not be started",
+
 	// ---- internal/store/settings.go ----
 	"settings no inicializado: falta Bootstrap": "settings not initialized: Bootstrap is missing",
 

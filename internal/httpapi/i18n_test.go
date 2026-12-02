@@ -350,6 +350,7 @@ func formaReconocida(rc reconstructor, e ast.Expr) bool {
 // pasen por writeError en el mismo sitio.
 var funcionesDeMensaje = map[string]bool{
 	"mensajePlataforma": true, "mensajeTitulo": true, "mensajeCambios": true, "probeMessage": true,
+	"mensajeFuenteInvalida": true,
 }
 
 // funcionesQueAsignanMensaje: dentro de ellas, cada `algo.Message = …` es texto que sale
