@@ -48,7 +48,8 @@ func (f FFmpeg) Open(ctx context.Context, mediaURL string) (io.ReadCloser, func(
 		"-map", "0:v:0", "-map", "0:a:0?",
 		"-c", "copy",
 		"-f", "flv", "pipe:1")
-	cmd := exec.CommandContext(ctx, path, args...)
+	// La ruta viene de la configuración del operador y la URL va como valor de -i.
+	cmd := exec.CommandContext(ctx, path, args...) //nolint:gosec // G204: ver arriba
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, nil, err

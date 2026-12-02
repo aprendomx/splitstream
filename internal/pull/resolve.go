@@ -114,11 +114,13 @@ func (y YtDlp) Resolve(ctx context.Context, rawURL, pinned string, maxHeight int
 	if path == "" {
 		path = "yt-dlp"
 	}
-	cmd := exec.CommandContext(ctx, path,
+	// La ruta viene de la configuración del operador y la URL pasó ValidateURL (esquema
+	// obligatorio); el «--» impide además que se lea como opción.
+	cmd := exec.CommandContext(ctx, path, //nolint:gosec // G204: ver arriba
 		"--no-warnings", "--no-playlist", "--ignore-config", "--no-progress",
 		"-f", formato,
 		"--print", "%(id)s\t%(live_status)s\t%(url)s\t%(title)s",
-		target)
+		"--", target)
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err := cmd.Run()
