@@ -17,6 +17,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aprendomx/splitstream/internal/relay"
@@ -294,6 +295,7 @@ func (s *Supervisor) run(ctx context.Context, done chan struct{}) {
 	s.mu.Unlock()
 
 	tl := &timeline{}
+	pc := newPacer(s.deps.now)
 	// sinVideo es desde cuándo no sale video hacia los destinos. Se mide a lo largo de
 	// los cambios, no por intento: un HLS directo que ya terminó se deja abrir y cierra
 	// sin dar un frame, y sin esta cuenta se reabriría para siempre.
@@ -306,7 +308,7 @@ func (s *Supervisor) run(ctx context.Context, done chan struct{}) {
 		s.mu.Unlock()
 		s.deps.Events("info", "url_source_on_air", fmt.Sprintf("al aire: %s", s.label(idx)))
 
-		motivo, siguiente, dioVideo := s.play(ctx, idx, res, tl)
+		motivo, siguiente, dioVideo := s.play(ctx, idx, res, tl, pc)
 		if ctx.Err() != nil {
 			s.deps.Events("info", "url_source_stopped", "fuente por URL detenida")
 			return
@@ -397,7 +399,7 @@ type candidate struct {
 // play reenvía una fuente hasta que falle, se congele, la desplace otra de más prioridad
 // o se cancele ctx. Devuelve el motivo del fin o, si fue un regreso, la fuente a la que
 // regresar; dioVideo dice si llegó a salir al menos un frame.
-func (s *Supervisor) play(ctx context.Context, idx int, res Resolved, tl *timeline) (motivo string, regreso *candidate, dioVideo bool) {
+func (s *Supervisor) play(ctx context.Context, idx int, res Resolved, tl *timeline, pc *pacer) (motivo string, regreso *candidate, dioVideo bool) {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -412,11 +414,22 @@ func (s *Supervisor) play(ctx context.Context, idx int, res Resolved, tl *timeli
 		err error
 	}
 	ch := make(chan item, 256)
+	// llegada es cuándo llegó de ffmpeg el último frame de vídeo, en UnixNano. El detector
+	// de congelamiento mira esto y no lo que ya salió hacia los destinos: con el reparto a
+	// ritmo real (pacer.go) lo que sale va unos segundos por detrás de lo que llega, y
+	// medir la salida retrasaría el cambio de fuente esos segundos.
+	var llegada atomic.Int64
+	llegada.Store(s.deps.now().UnixNano())
+	recibioVideo := atomic.Bool{}
 	go func() {
 		defer close(ch)
 		d := newDemuxer(stream)
 		for {
 			m, err := d.next()
+			if err == nil && m.Kind == relay.KindVideo && !m.IsSeqHeader {
+				llegada.Store(s.deps.now().UnixNano())
+				recibioVideo.Store(true)
+			}
 			select {
 			case ch <- item{m, err}:
 			case <-runCtx.Done():
@@ -437,8 +450,15 @@ func (s *Supervisor) play(ctx context.Context, idx int, res Resolved, tl *timeli
 		_ = wait()
 	}()
 
-	stall := time.NewTimer(s.cfg.StallTimeout)
+	revisar := s.cfg.StallTimeout / 4
+	if revisar > time.Second {
+		revisar = time.Second
+	}
+	stall := time.NewTicker(revisar)
 	defer stall.Stop()
+	espera := time.NewTimer(0)
+	<-espera.C
+	defer espera.Stop()
 	// El regreso a una fuente de más prioridad se consulta en otra goroutine: yt-dlp
 	// tarda segundos, y hacerlo dentro de este bucle frenaría el reenvío y podría
 	// disparar el detector de congelamiento sobre una fuente sana.
@@ -482,7 +502,10 @@ func (s *Supervisor) play(ctx context.Context, idx int, res Resolved, tl *timeli
 		case <-ctx.Done():
 			return "detenida", nil, vioVideo
 		case <-stall.C:
-			if !vioVideo {
+			if s.deps.now().Sub(time.Unix(0, llegada.Load())) < s.cfg.StallTimeout {
+				continue
+			}
+			if !recibioVideo.Load() {
 				return "no llegó video", nil, false
 			}
 			return fmt.Sprintf("sin video durante %s", s.cfg.StallTimeout), nil, true
@@ -503,15 +526,18 @@ func (s *Supervisor) play(ctx context.Context, idx int, res Resolved, tl *timeli
 			}
 			m := it.msg
 			m.Timestamp = tl.mapTS(m.Timestamp)
+			if d := pc.delay(m.Timestamp); d > 0 {
+				espera.Reset(d)
+				select {
+				case <-ctx.Done():
+					return "detenida", nil, vioVideo
+				case c := <-preempt:
+					return "", &c, vioVideo
+				case <-espera.C:
+				}
+			}
 			if m.Kind == relay.KindVideo && !m.IsSeqHeader {
 				vioVideo = true
-				if !stall.Stop() {
-					select {
-					case <-stall.C:
-					default:
-					}
-				}
-				stall.Reset(s.cfg.StallTimeout)
 			}
 			s.deps.Engine.OnMessage(m)
 		}
