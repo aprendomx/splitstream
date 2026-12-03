@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
-	"runtime"
 	"strings"
 	"sync"
 )
@@ -50,20 +49,20 @@ type Encode struct {
 // la salida en «copiar». La CPU que gasta es despreciable.
 type FFmpeg struct {
 	Path string // vacío = "ffmpeg"
-	// Encoder es el codificador H.264 para la recodificación. Vacío = el de hardware de
-	// la plataforma si lo hay (VideoToolbox en macOS), y si no libx264.
+	// Encoder es el codificador H.264 para la recodificación. Vacío = DefaultEncoder.
 	Encoder string
 }
 
-// DefaultEncoder es el codificador H.264 que se usa si no se configura otro. En macOS es
-// el de hardware (VideoToolbox): recodificar 1080p60 en tiempo real con él apenas mueve la
-// CPU, mientras que con libx264 ocuparía varios núcleos.
-func DefaultEncoder() string {
-	if runtime.GOOS == "darwin" {
-		return "h264_videotoolbox"
-	}
-	return "libx264"
-}
+// DefaultEncoder es el codificador H.264 que se usa si no se configura otro: libx264 en
+// todas las plataformas, también en macOS.
+//
+// VideoToolbox (el de hardware de macOS) apenas gasta CPU, pero no rellena: con una imagen
+// quieta entrega lo que necesita y no el bitrate pedido (34 kbps de 6800 en las pruebas,
+// también con -constant_bit_rate). YouTube lo ve y avisa de que el bitrate está por
+// debajo del recomendado. libx264 con -nal-hrd cbr sí lo mantiene, y en un Mac con Apple
+// Silicon codifica 1080p30 a unas 18 veces el tiempo real. Quien prefiera el de hardware
+// lo elige con SPLITSTREAM_FFMPEG_ENCODER=h264_videotoolbox.
+func DefaultEncoder() string { return "libx264" }
 
 // Open implementa Runner.
 func (f FFmpeg) Open(ctx context.Context, spec OpenSpec) (io.ReadCloser, func() error, error) {
@@ -166,9 +165,13 @@ func (f FFmpeg) encodeArgs(e Encode) []string {
 		// zerolatency quita los B-frames y el lookahead: sin ellos el codificador no
 		// retiene segundos de video, que es lo que se quiere en una retransmisión.
 		// sc_threshold 0 evita fotogramas clave extra en cada cambio de escena.
-		out = append(out, "-preset", "veryfast", "-tune", "zerolatency", "-sc_threshold", "0")
+		// nal-hrd cbr rellena con datos de relleno cuando la imagen no necesita tantos
+		// bits: el bitrate es constante de verdad y YouTube no avisa de que va bajo.
+		out = append(out, "-preset", "veryfast", "-tune", "zerolatency", "-sc_threshold", "0",
+			"-nal-hrd", "cbr")
 	case "h264_videotoolbox":
-		// realtime le pide al codificador de hardware que priorice ir a tiempo.
+		// realtime le pide al codificador de hardware que priorice ir a tiempo. Ojo: no
+		// rellena, así que con imagen quieta el bitrate queda muy por debajo del pedido.
 		out = append(out, "-realtime", "1", "-allow_sw", "1")
 	}
 	return out

@@ -111,7 +111,7 @@ func TestArgsCopiaYRecodificacion(t *testing.T) {
 		Encode: &Encode{Kbps: 6800, KeyframeSeconds: 2, MaxHeight: 720}}))
 	for _, quiero := range []string{
 		" -copyts ", " -map 1:a:0 ", " -c:v libx264 ", " -b:v 6800k -maxrate 6800k -bufsize 13600k ",
-		" -force_key_frames expr:gte(t,n_forced*2) ", " -c:a copy ", " -sc_threshold 0 ",
+		" -force_key_frames expr:gte(t,n_forced*2) ", " -c:a copy ", " -sc_threshold 0 ", " -nal-hrd cbr ",
 		" -vf scale=-2:'min(ih,720)' ",
 	} {
 		if !strings.Contains(rec, quiero) {
@@ -191,5 +191,64 @@ func TestRecodificarDejaFotogramasClaveCada2s(t *testing.T) {
 	}
 	if avcC == nil {
 		t.Fatal("no llegó el sequence header de video")
+	}
+}
+
+// TestRecodificarMantieneElBitrateConImagenQuieta: una escena quieta (una mañanera con
+// poco movimiento) no necesita bits, y un codificador que no rellena entrega muy por
+// debajo de lo pedido; YouTube avisa entonces de que el bitrate va bajo. Con el
+// codificador por defecto el video tiene que salir cerca del bitrate pedido.
+func TestRecodificarMantieneElBitrateConImagenQuieta(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg no está instalado")
+	}
+	dir := t.TempDir()
+	gen := exec.Command("ffmpeg", "-v", "error",
+		"-f", "lavfi", "-i", "smptebars=size=640x360:rate=30",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+		"-t", "8", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "60", "-c:a", "aac",
+		"-f", "hls", "-hls_time", "2", "-hls_playlist_type", "vod", filepath.Join(dir, "quieta.m3u8"))
+	if out, err := gen.CombinedOutput(); err != nil {
+		t.Skipf("ffmpeg no pudo generar la muestra: %v\n%s", err, out)
+	}
+	srv := httptest.NewServer(http.FileServer(http.Dir(dir)))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	const kbps = 2000
+	stream, wait, err := FFmpeg{}.Open(ctx, OpenSpec{Media: srv.URL + "/quieta.m3u8", Encode: &Encode{Kbps: kbps, KeyframeSeconds: 2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := newDemuxer(stream)
+	var bytes int
+	var primero, ultimo int64 = -1, -1
+	for {
+		m, err := d.next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.Kind != relay.KindVideo || m.IsSeqHeader {
+			continue
+		}
+		bytes += len(m.Payload)
+		if primero < 0 {
+			primero = int64(m.Timestamp)
+		}
+		ultimo = int64(m.Timestamp)
+	}
+	if err := wait(); err != nil {
+		t.Fatalf("ffmpeg: %v", err)
+	}
+	if ultimo <= primero {
+		t.Fatal("no salió video")
+	}
+	got := bytes * 8 / int(ultimo-primero) // bits por ms = kbps
+	if got < kbps*80/100 {
+		t.Errorf("con la imagen quieta salieron %d kbps de %d pedidos: el codificador no rellena", got, kbps)
 	}
 }
