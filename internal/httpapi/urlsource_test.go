@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 
@@ -194,5 +195,48 @@ func TestURLSourceSinControlador(t *testing.T) {
 	}
 	if rec := do(t, srv, cookies, http.MethodPost, "/api/url-source/stop", ""); rec.Code != http.StatusOK {
 		t.Errorf("stop sin controlador: %d", rec.Code)
+	}
+}
+
+func TestURLSourceRecodificar(t *testing.T) {
+	srv, _, _, _, cookies := newDestServer(t)
+	fu := &fakeURLSource{}
+	srv.urlSource = fu
+	srv.urlTools = func() (bool, bool) { return true, true }
+	srv.urlEncoder = "h264_videotoolbox"
+
+	// Sin pedirlo, se copia.
+	do(t, srv, cookies, http.MethodPut, "/api/url-source", fuentesMananera)
+	do(t, srv, cookies, http.MethodPost, "/api/url-source/start", "")
+	if fu.started[0].Encode != nil {
+		t.Fatalf("sin transcode no debe recodificar: %+v", fu.started[0].Encode)
+	}
+
+	body := `{"stall_seconds":15,"end_grace_seconds":240,"wait_minutes":20,"poll_seconds":20,
+		"return_to_primary":true,"max_height":1080,"transcode":true,"video_kbps":0,"keyframe_seconds":2,
+		"sources":[{"name":"Gobierno","url":"https://www.youtube.com/@GobiernodeMexico/live"}]}`
+	rec := do(t, srv, cookies, http.MethodPut, "/api/url-source", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT: %d — %s", rec.Code, rec.Body.String())
+	}
+	got := decodeURLSource(t, rec.Body.Bytes())
+	if !got.Settings.Transcode || got.Tools.Encoder != "h264_videotoolbox" || got.Tools.AutoVideoKbps != 6800 {
+		t.Errorf("PUT = %+v / %+v", got.Settings, got.Tools)
+	}
+	do(t, srv, cookies, http.MethodPost, "/api/url-source/start", "")
+	e := fu.started[1].Encode
+	if e == nil || e.Kbps != 6800 || e.KeyframeSeconds != 2 || e.MaxHeight != 1080 {
+		t.Errorf("Encode = %+v, quería 6800 kbps automáticos, 2 s, 1080", e)
+	}
+
+	// Un bitrate a mano manda sobre el automático.
+	rec = do(t, srv, cookies, http.MethodPut, "/api/url-source",
+		strings.Replace(body, `"video_kbps":0`, `"video_kbps":4000`, 1))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT 4000: %d — %s", rec.Code, rec.Body.String())
+	}
+	do(t, srv, cookies, http.MethodPost, "/api/url-source/start", "")
+	if e := fu.started[2].Encode; e == nil || e.Kbps != 4000 {
+		t.Errorf("Encode = %+v, quería 4000 kbps", e)
 	}
 }

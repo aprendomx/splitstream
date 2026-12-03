@@ -626,6 +626,9 @@ Los cuerpos de petición y de respuesta, leídos de los tipos Go.
 | `poll_seconds` | int | no |
 | `return_to_primary` | bool | no |
 | `max_height` | int | no |
+| `transcode` | bool | no |
+| `video_kbps` | int | no |
+| `keyframe_seconds` | int | no |
 | `sources` | []urlSourceItemDTO | no |
 
 ### urlSourceStartRequest
@@ -654,6 +657,8 @@ Los cuerpos de petición y de respuesta, leídos de los tipos Go.
 | --- | --- | --- |
 | `ffmpeg` | bool | no |
 | `yt_dlp` | bool | no |
+| `encoder` | string | no |
+| `auto_video_kbps` | int | no |
 
 ### webhookCreate
 

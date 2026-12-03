@@ -22,8 +22,29 @@ type URLSourceSettings struct {
 	PollSeconds     int
 	ReturnToPrimary bool
 	MaxHeight       int
+	// Transcode recodifica el video en vez de copiarlo; VideoKbps es su bitrate (0 =
+	// automático según MaxHeight) y KeyframeSeconds la distancia entre fotogramas clave.
+	Transcode       bool
+	VideoKbps       int
+	KeyframeSeconds int
 	Sources         []URLSource
 	UpdatedAt       time.Time
+}
+
+// AutoVideoKbps es el bitrate que se usa recodificando con VideoKbps en 0: el que YouTube
+// recomienda para cada altura a 60 fps, que es como llegan los directos que más se
+// retransmiten. Sobra un poco a 30 fps, que es mejor que quedarse corto.
+func AutoVideoKbps(maxHeight int) int {
+	switch {
+	case maxHeight <= 480:
+		return 2500
+	case maxHeight <= 720:
+		return 4500
+	case maxHeight <= 1080:
+		return 6800
+	default:
+		return 13000
+	}
 }
 
 // Límites. Duplican los CHECK del esquema para que el error llegue antes y legible.
@@ -51,6 +72,13 @@ func (d *DB) URLSourceSettings(ctx context.Context) (*URLSourceSettings, error) 
 	if s.UpdatedAt, err = time.Parse(time.RFC3339Nano, updatedAt); err != nil {
 		return nil, fmt.Errorf("updated_at inválido: %w", err)
 	}
+	var recodificar int
+	if err := d.ex.QueryRowContext(ctx,
+		`SELECT transcode, video_kbps, keyframe_seconds FROM url_source_video WHERE id = 1`).
+		Scan(&recodificar, &s.VideoKbps, &s.KeyframeSeconds); err != nil {
+		return nil, fmt.Errorf("leer el video de la fuente por URL: %w", err)
+	}
+	s.Transcode = recodificar == 1
 	rows, err := d.ex.QueryContext(ctx, `SELECT name, url FROM url_sources ORDER BY position, id`)
 	if err != nil {
 		return nil, fmt.Errorf("leer las fuentes: %w", err)
@@ -82,6 +110,10 @@ func (d *DB) SaveURLSourceSettings(ctx context.Context, s URLSourceSettings) (*U
 		return nil, invalidInput("el intervalo de consulta debe estar entre 5 y 600 segundos")
 	case s.MaxHeight < 144 || s.MaxHeight > 4320:
 		return nil, invalidInput("la resolución máxima debe estar entre 144 y 4320")
+	case s.VideoKbps != 0 && (s.VideoKbps < 500 || s.VideoKbps > 51000):
+		return nil, invalidInput("el bitrate de video debe estar entre 500 y 51000 kbps, o en 0 para automático")
+	case s.KeyframeSeconds < 1 || s.KeyframeSeconds > 4:
+		return nil, invalidInput("los fotogramas clave deben ir cada 1 a 4 segundos")
 	case len(s.Sources) > MaxURLSources:
 		return nil, invalidInput(fmt.Sprintf("caben como máximo %d fuentes", MaxURLSources))
 	}
@@ -107,6 +139,11 @@ func (d *DB) SaveURLSourceSettings(ctx context.Context, s URLSourceSettings) (*U
 			s.StallSeconds, s.EndGraceSeconds, s.WaitMinutes, s.PollSeconds,
 			boolToInt(s.ReturnToPrimary), s.MaxHeight, nowRFC3339()); err != nil {
 			return fmt.Errorf("guardar la fuente por URL: %w", err)
+		}
+		if _, err := tx.ex.ExecContext(ctx,
+			`UPDATE url_source_video SET transcode = ?, video_kbps = ?, keyframe_seconds = ? WHERE id = 1`,
+			boolToInt(s.Transcode), s.VideoKbps, s.KeyframeSeconds); err != nil {
+			return fmt.Errorf("guardar el video de la fuente por URL: %w", err)
 		}
 		if _, err := tx.ex.ExecContext(ctx, `DELETE FROM url_sources`); err != nil {
 			return fmt.Errorf("guardar las fuentes: %w", err)

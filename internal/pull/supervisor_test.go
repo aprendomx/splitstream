@@ -74,7 +74,8 @@ func (f *fakeRunner) openCount(url string) int {
 	return f.opens["media:"+url]
 }
 
-func (f *fakeRunner) Open(ctx context.Context, media, _ string) (io.ReadCloser, func() error, error) {
+func (f *fakeRunner) Open(ctx context.Context, spec OpenSpec) (io.ReadCloser, func() error, error) {
+	media := spec.Media
 	f.mu.Lock()
 	mode := f.modes[media]
 	f.opens[media]++

@@ -269,6 +269,7 @@ Todo se controla con variables de entorno:
 | `SPLITSTREAM_YOUTUBE_QUOTA` | `10000` | Cuota diaria del proyecto de Google Cloud; el límite real lo fija Google, aquí solo se declara para que el panel la enseñe junto al gasto en la barra de cuota del chat |
 | `SPLITSTREAM_RECORDINGS_DIR` | `recordings/` junto a la base | Dónde se escriben los archivos de grabación |
 | `SPLITSTREAM_FFMPEG` / `SPLITSTREAM_YTDLP` | `ffmpeg` / `yt-dlp` del `PATH` | Ejecutables que usa la fuente por URL; ponlos si el servicio no los encuentra |
+| `SPLITSTREAM_FFMPEG_ENCODER` | `h264_videotoolbox` en Mac, `libx264` en lo demás | Codificador H.264 cuando la fuente por URL recodifica el video |
 | `SPLITSTREAM_TLS_DOMAIN` | vacío | Con valor, TLS integrado con Let's Encrypt para ese dominio; el panel pasa a `:443` |
 | `SPLITSTREAM_TLS_CACHE_DIR` | `tls-cache/` junto a la base | Cuenta y certificados de Let's Encrypt |
 | `SPLITSTREAM_TLS_CERT_FILE` / `SPLITSTREAM_TLS_KEY_FILE` | vacíos | Certificado propio en PEM, en vez del dominio |

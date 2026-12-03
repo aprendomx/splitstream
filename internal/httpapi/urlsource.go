@@ -34,12 +34,17 @@ type urlSourceItemDTO struct {
 
 // urlSourceSettingsDTO es la configuración guardada; también el cuerpo de PUT.
 type urlSourceSettingsDTO struct {
-	StallSeconds    int                `json:"stall_seconds"`
-	EndGraceSeconds int                `json:"end_grace_seconds"`
-	WaitMinutes     int                `json:"wait_minutes"`
-	PollSeconds     int                `json:"poll_seconds"`
-	ReturnToPrimary bool               `json:"return_to_primary"`
-	MaxHeight       int                `json:"max_height"`
+	StallSeconds    int  `json:"stall_seconds"`
+	EndGraceSeconds int  `json:"end_grace_seconds"`
+	WaitMinutes     int  `json:"wait_minutes"`
+	PollSeconds     int  `json:"poll_seconds"`
+	ReturnToPrimary bool `json:"return_to_primary"`
+	MaxHeight       int  `json:"max_height"`
+	// Transcode recodifica el video (fotogramas clave fijos, bitrate constante) en vez de
+	// copiarlo tal cual. VideoKbps 0 = automático según max_height.
+	Transcode       bool               `json:"transcode"`
+	VideoKbps       int                `json:"video_kbps"`
+	KeyframeSeconds int                `json:"keyframe_seconds"`
 	Sources         []urlSourceItemDTO `json:"sources"`
 }
 
@@ -71,6 +76,11 @@ type urlSourceRunDTO struct {
 type urlSourceToolsDTO struct {
 	FFmpeg bool `json:"ffmpeg"`
 	YtDlp  bool `json:"yt_dlp"`
+	// Encoder es el codificador H.264 que usa la recodificación (p. ej. h264_videotoolbox).
+	Encoder string `json:"encoder"`
+	// AutoVideoKbps es el bitrate que usaría la recodificación en automático con la
+	// resolución máxima guardada.
+	AutoVideoKbps int `json:"auto_video_kbps"`
 }
 
 // urlSourceDTO es la respuesta de GET y PUT /api/url-source.
@@ -90,6 +100,7 @@ func settingsToDTO(s *store.URLSourceSettings) urlSourceSettingsDTO {
 	out := urlSourceSettingsDTO{
 		StallSeconds: s.StallSeconds, EndGraceSeconds: s.EndGraceSeconds, WaitMinutes: s.WaitMinutes,
 		PollSeconds: s.PollSeconds, ReturnToPrimary: s.ReturnToPrimary, MaxHeight: s.MaxHeight,
+		Transcode: s.Transcode, VideoKbps: s.VideoKbps, KeyframeSeconds: s.KeyframeSeconds,
 		Sources: make([]urlSourceItemDTO, len(s.Sources)),
 	}
 	for i, src := range s.Sources {
@@ -116,17 +127,17 @@ func (s *Server) urlSourceRun() urlSourceRunDTO {
 	return out
 }
 
-func (s *Server) urlSourceTools() urlSourceToolsDTO {
-	if s.urlTools == nil {
-		return urlSourceToolsDTO{}
+func (s *Server) urlSourceTools(st *store.URLSourceSettings) urlSourceToolsDTO {
+	out := urlSourceToolsDTO{Encoder: s.urlEncoder, AutoVideoKbps: store.AutoVideoKbps(st.MaxHeight)}
+	if s.urlTools != nil {
+		out.FFmpeg, out.YtDlp = s.urlTools()
 	}
-	f, y := s.urlTools()
-	return urlSourceToolsDTO{FFmpeg: f, YtDlp: y}
+	return out
 }
 
 func (s *Server) writeURLSource(w http.ResponseWriter, st *store.URLSourceSettings) {
 	writeJSON(w, http.StatusOK, urlSourceDTO{
-		Settings: settingsToDTO(st), Run: s.urlSourceRun(), Tools: s.urlSourceTools(),
+		Settings: settingsToDTO(st), Run: s.urlSourceRun(), Tools: s.urlSourceTools(st),
 	})
 }
 
@@ -147,9 +158,14 @@ func (s *Server) handlePutURLSource(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &in) {
 		return
 	}
+	if in.KeyframeSeconds == 0 {
+		// Los clientes de antes de la 1.2.2 no mandan el campo: que no les falle el PUT.
+		in.KeyframeSeconds = 2
+	}
 	cfg := store.URLSourceSettings{
 		StallSeconds: in.StallSeconds, EndGraceSeconds: in.EndGraceSeconds, WaitMinutes: in.WaitMinutes,
 		PollSeconds: in.PollSeconds, ReturnToPrimary: in.ReturnToPrimary, MaxHeight: in.MaxHeight,
+		Transcode: in.Transcode, VideoKbps: in.VideoKbps, KeyframeSeconds: in.KeyframeSeconds,
 	}
 	for i, src := range in.Sources {
 		if err := pull.ValidateURL(src.URL); err != nil {
@@ -226,6 +242,13 @@ func (s *Server) handleStartURLSource(w http.ResponseWriter, r *http.Request) {
 		PollInterval:    time.Duration(st.PollSeconds) * time.Second,
 		ReturnToPrimary: st.ReturnToPrimary,
 		MaxHeight:       st.MaxHeight,
+	}
+	if st.Transcode {
+		kbps := st.VideoKbps
+		if kbps == 0 {
+			kbps = store.AutoVideoKbps(st.MaxHeight)
+		}
+		cfg.Encode = &pull.Encode{Kbps: kbps, KeyframeSeconds: st.KeyframeSeconds, MaxHeight: st.MaxHeight}
 	}
 	if in.WaitMinutes != nil {
 		cfg.WaitLive = time.Duration(*in.WaitMinutes) * time.Minute

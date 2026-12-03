@@ -220,6 +220,26 @@ function detener() {
             <q-toggle v-model="form.return_to_primary" :label="t('fuente.regresar')" @update:model-value="marcar" />
           </div>
         </div>
+        <!-- Recodificar: lo que hacía OBS. Copiar hereda los fotogramas clave y el bitrate de la fuente. -->
+        <div class="row q-col-gutter-sm q-pt-md items-start">
+          <div class="col-12">
+            <q-toggle v-model="form.transcode" :label="t('fuente.recodificar')" @update:model-value="marcar" />
+            <div class="ss-t-12 ss-muted q-pl-sm">
+              {{ form.transcode ? t('fuente.recodificar_si', { encoder: tools.encoder || '—' }) : t('fuente.recodificar_no') }}
+            </div>
+          </div>
+          <template v-if="form.transcode">
+            <div class="col-6 col-sm-4">
+              <q-input v-model.number="form.video_kbps" type="number" outlined dense min="0" max="51000"
+                       :label="t('fuente.video_kbps')"
+                       :hint="t('fuente.video_kbps_ayuda', { kbps: tools.auto_video_kbps })" @update:model-value="marcar" />
+            </div>
+            <div class="col-6 col-sm-4">
+              <q-select v-model="form.keyframe_seconds" :options="[1, 2, 3, 4]" outlined dense
+                        :label="t('fuente.keyframe')" :option-label="(s) => `${s} s`" @update:model-value="marcar" />
+            </div>
+          </template>
+        </div>
       </q-expansion-item>
 
       <div class="row items-center q-gutter-sm">
