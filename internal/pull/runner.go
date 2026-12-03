@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 )
@@ -13,43 +14,64 @@ import (
 // Runner abre un flujo de media y lo entrega como FLV. Es una interfaz para que el
 // supervisor se pruebe sin ffmpeg.
 type Runner interface {
-	// Open arranca la lectura de mediaURL y, si audioURL no está vacío, toma el audio de
-	// ahí (directos con video y audio separados). El ReadCloser entrega FLV; wait espera
+	// Open arranca la lectura descrita por spec. El ReadCloser entrega FLV; wait espera
 	// a que el proceso termine y devuelve por qué. Cancelar ctx lo mata.
-	Open(ctx context.Context, mediaURL, audioURL string) (stream io.ReadCloser, wait func() error, err error)
+	Open(ctx context.Context, spec OpenSpec) (stream io.ReadCloser, wait func() error, err error)
+}
+
+// OpenSpec es lo que hay que abrir y cómo.
+type OpenSpec struct {
+	// Media es la URL del video (o del video y el audio juntos).
+	Media string
+	// Audio, si no está vacío, es un segundo manifiesto con el audio (directos con video
+	// y audio separados).
+	Audio string
+	// Encode, si no es nil, recodifica el video en vez de copiarlo.
+	Encode *Encode
+}
+
+// Encode es la recodificación del video.
+//
+// Copiar sin recodificar es lo más barato, pero hereda lo que traiga la fuente: el
+// directo de Gobierno de México trae un fotograma clave cada 5 s, y YouTube avisa de que
+// con más de 4 puede haber búfer; y cada fuente de respaldo llega con su propia
+// resolución y su propio bitrate. Recodificar hace lo que hacía OBS: fotogramas clave
+// fijos, bitrate constante y la misma resolución venga de donde venga.
+type Encode struct {
+	// Kbps es el bitrate de video, constante.
+	Kbps int
+	// KeyframeSeconds es la distancia entre fotogramas clave.
+	KeyframeSeconds int
+	// MaxHeight reescala lo que pase de esa altura (0 = no reescalar).
+	MaxHeight int
 }
 
 // FFmpeg es el Runner de verdad: copia el flujo a FLV sin recodificar, igual que OBS con
 // la salida en «copiar». La CPU que gasta es despreciable.
 type FFmpeg struct {
 	Path string // vacío = "ffmpeg"
+	// Encoder es el codificador H.264 para la recodificación. Vacío = el de hardware de
+	// la plataforma si lo hay (VideoToolbox en macOS), y si no libx264.
+	Encoder string
+}
+
+// DefaultEncoder es el codificador H.264 que se usa si no se configura otro. En macOS es
+// el de hardware (VideoToolbox): recodificar 1080p60 en tiempo real con él apenas mueve la
+// CPU, mientras que con libx264 ocuparía varios núcleos.
+func DefaultEncoder() string {
+	if runtime.GOOS == "darwin" {
+		return "h264_videotoolbox"
+	}
+	return "libx264"
 }
 
 // Open implementa Runner.
-func (f FFmpeg) Open(ctx context.Context, mediaURL, audioURL string) (io.ReadCloser, func() error, error) {
+func (f FFmpeg) Open(ctx context.Context, spec OpenSpec) (io.ReadCloser, func() error, error) {
 	path := f.Path
 	if path == "" {
 		path = "ffmpeg"
 	}
-	args := []string{"-hide_banner", "-nostdin", "-loglevel", "error"}
-	if audioURL != "" {
-		// Con dos entradas, -copyts es lo que las mantiene sincronizadas. Sin él, ffmpeg
-		// arranca cada entrada en cero por separado, y basta con que el manifiesto de
-		// audio empiece un segmento después que el de video —lo normal en un directo—
-		// para que el audio quede adelantado ese segmento entero (2 s en las pruebas).
-		// Con -copyts se conservan los tiempos originales, que en los dos manifiestos
-		// salen del mismo reloj. Que no empiecen en cero no importa: timeline.go los
-		// rebasa.
-		args = append(args, "-copyts")
-	}
-	args = append(args, entrada(mediaURL)...)
-	if audioURL != "" {
-		args = append(args, entrada(audioURL)...)
-		args = append(args, "-map", "0:v:0", "-map", "1:a:0")
-	} else {
-		args = append(args, "-map", "0:v:0", "-map", "0:a:0?")
-	}
-	args = append(args, "-c", "copy", "-f", "flv", "pipe:1")
+	args := f.args(spec)
 	// La ruta viene de la configuración del operador y la URL va como valor de -i.
 	cmd := exec.CommandContext(ctx, path, args...) //nolint:gosec // G204: ver arriba
 	stdout, err := cmd.StdoutPipe()
@@ -82,6 +104,74 @@ func (f FFmpeg) wait(ctx context.Context, cmd *exec.Cmd, stderr *tailBuffer) err
 		return fmt.Errorf("ffmpeg: %w", err)
 	}
 	return nil
+}
+
+// args arma la línea de órdenes de ffmpeg. Está aparte para poder probarla.
+func (f FFmpeg) args(spec OpenSpec) []string {
+	args := []string{"-hide_banner", "-nostdin", "-loglevel", "error"}
+	if spec.Audio != "" {
+		// Con dos entradas, -copyts es lo que las mantiene sincronizadas. Sin él, ffmpeg
+		// arranca cada entrada en cero por separado, y basta con que el manifiesto de
+		// audio empiece un segmento después que el de video —lo normal en un directo—
+		// para que el audio quede adelantado ese segmento entero (2 s en las pruebas).
+		// Con -copyts se conservan los tiempos originales, que en los dos manifiestos
+		// salen del mismo reloj. Que no empiecen en cero no importa: timeline.go los
+		// rebasa.
+		args = append(args, "-copyts")
+	}
+	args = append(args, entrada(spec.Media)...)
+	if spec.Audio != "" {
+		args = append(args, entrada(spec.Audio)...)
+		args = append(args, "-map", "0:v:0", "-map", "1:a:0")
+	} else {
+		args = append(args, "-map", "0:v:0", "-map", "0:a:0?")
+	}
+	if e := spec.Encode; e != nil {
+		args = append(args, f.encodeArgs(*e)...)
+		args = append(args, "-c:a", "copy")
+	} else {
+		args = append(args, "-c", "copy")
+	}
+	return append(args, "-f", "flv", "pipe:1")
+}
+
+// encodeArgs son las opciones de la recodificación del video.
+func (f FFmpeg) encodeArgs(e Encode) []string {
+	enc := f.Encoder
+	if enc == "" {
+		enc = DefaultEncoder()
+	}
+	k := e.KeyframeSeconds
+	if k <= 0 {
+		k = 2
+	}
+	kbps := fmt.Sprintf("%dk", e.Kbps)
+	var out []string
+	if e.MaxHeight > 0 {
+		// Solo reduce: lo que ya es más chico se queda como está. -2 mantiene la
+		// proporción con un ancho par, que es lo que pide H.264 en 4:2:0.
+		out = append(out, "-vf", fmt.Sprintf("scale=-2:'min(ih,%d)'", e.MaxHeight))
+	}
+	out = append(out,
+		"-c:v", enc,
+		"-b:v", kbps, "-maxrate", kbps, "-bufsize", fmt.Sprintf("%dk", e.Kbps*2),
+		// Fotogramas clave por tiempo, no por número de cuadros: la fuente puede ir a
+		// 30 o a 60 fps, y cambiar a mitad si entra un respaldo. -g es el tope por si el
+		// codificador ignora la orden forzada; 60 cuadros por segundo es el peor caso.
+		"-force_key_frames", fmt.Sprintf("expr:gte(t,n_forced*%d)", k),
+		"-g", fmt.Sprint(60*k),
+		"-pix_fmt", "yuv420p", "-profile:v", "high")
+	switch enc {
+	case "libx264":
+		// zerolatency quita los B-frames y el lookahead: sin ellos el codificador no
+		// retiene segundos de video, que es lo que se quiere en una retransmisión.
+		// sc_threshold 0 evita fotogramas clave extra en cada cambio de escena.
+		out = append(out, "-preset", "veryfast", "-tune", "zerolatency", "-sc_threshold", "0")
+	case "h264_videotoolbox":
+		// realtime le pide al codificador de hardware que priorice ir a tiempo.
+		out = append(out, "-realtime", "1", "-allow_sw", "1")
+	}
+	return out
 }
 
 // entrada arma las opciones de una entrada de ffmpeg. Van delante de su -i: así solo

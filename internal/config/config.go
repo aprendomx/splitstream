@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -58,6 +59,10 @@ type Config struct {
 	// (systemd, launchd) y no los encuentra.
 	FFmpegPath string
 	YtDlpPath  string
+	// FFmpegEncoder es el codificador H.264 con que la fuente por URL recodifica el video
+	// si se activa. Por defecto, el de hardware en macOS (VideoToolbox) y libx264 en lo
+	// demás.
+	FFmpegEncoder string
 	// TLSDomain enciende el TLS integrado con Let's Encrypt para ese dominio y solo ese.
 	// Vacío: el binario sirve HTTP y el TLS, si lo hay, lo termina un proxy (spec §12).
 	TLSDomain string
@@ -117,6 +122,7 @@ func (c Config) LogValue() slog.Value {
 		slog.String("recordings_dir", c.RecordingsDir),
 		slog.String("ffmpeg", c.FFmpegPath),
 		slog.String("yt_dlp", c.YtDlpPath),
+		slog.String("ffmpeg_encoder", c.FFmpegEncoder),
 		slog.String("tls_domain", c.TLSDomain),
 		slog.String("tls_cert_file", c.TLSCertFile),
 		slog.String("tls_redirect_addr", c.TLSRedirectAddr),
@@ -298,6 +304,12 @@ func LoadFrom(lookup func(string) (string, bool)) (*Config, error) {
 	cfg.RecordingsDir = get("SPLITSTREAM_RECORDINGS_DIR", filepath.Join(filepath.Dir(cfg.DBPath), "recordings"))
 	cfg.FFmpegPath = get("SPLITSTREAM_FFMPEG", "ffmpeg")
 	cfg.YtDlpPath = get("SPLITSTREAM_YTDLP", "yt-dlp")
+	// Mismo criterio que pull.DefaultEncoder, sin importar el paquete desde aquí.
+	encoder := "libx264"
+	if runtime.GOOS == "darwin" {
+		encoder = "h264_videotoolbox"
+	}
+	cfg.FFmpegEncoder = get("SPLITSTREAM_FFMPEG_ENCODER", encoder)
 	cfg.TLSCacheDir = get("SPLITSTREAM_TLS_CACHE_DIR", filepath.Join(filepath.Dir(cfg.DBPath), "tls-cache"))
 	if conTLS {
 		if v := get("SPLITSTREAM_TLS_REDIRECT_ADDR", ":80"); v != "none" {

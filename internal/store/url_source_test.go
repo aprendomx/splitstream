@@ -19,6 +19,9 @@ func TestURLSourceDefaults(t *testing.T) {
 		!s.ReturnToPrimary || s.MaxHeight != 1080 {
 		t.Errorf("defaults = %+v", s)
 	}
+	if s.Transcode || s.VideoKbps != 0 || s.KeyframeSeconds != 2 {
+		t.Errorf("video por defecto = copiar, auto, 2 s; es %+v", s)
+	}
 	if s.Sources == nil || len(s.Sources) != 0 {
 		t.Errorf("sin fuentes debe ser una lista vacía, no nil: %#v", s.Sources)
 	}
@@ -26,7 +29,8 @@ func TestURLSourceDefaults(t *testing.T) {
 
 func valida() store.URLSourceSettings {
 	return store.URLSourceSettings{StallSeconds: 15, EndGraceSeconds: 300, WaitMinutes: 20, PollSeconds: 20,
-		ReturnToPrimary: false, MaxHeight: 720, Sources: []store.URLSource{
+		ReturnToPrimary: false, MaxHeight: 720, Transcode: true, VideoKbps: 0, KeyframeSeconds: 2,
+		Sources: []store.URLSource{
 			{Name: " Gobierno de México ", URL: " https://www.youtube.com/@GobiernodeMexico/live "},
 			{Name: "CEPROPIE", URL: "https://www.youtube.com/@cepropie/live"},
 		}}
@@ -39,7 +43,8 @@ func TestSaveURLSourceGuardaEnOrdenYLimpia(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.StallSeconds != 15 || s.ReturnToPrimary || s.MaxHeight != 720 || len(s.Sources) != 2 {
+	if s.StallSeconds != 15 || s.ReturnToPrimary || s.MaxHeight != 720 || len(s.Sources) != 2 ||
+		!s.Transcode || s.KeyframeSeconds != 2 {
 		t.Fatalf("guardado = %+v", s)
 	}
 	if s.Sources[0].Name != "Gobierno de México" || s.Sources[0].URL != "https://www.youtube.com/@GobiernodeMexico/live" {
@@ -70,6 +75,9 @@ func TestSaveURLSourceValidaSinTocarNada(t *testing.T) {
 		"espera negativa": func(s *store.URLSourceSettings) { s.WaitMinutes = -1 },
 		"consulta rápida": func(s *store.URLSourceSettings) { s.PollSeconds = 1 },
 		"altura absurda":  func(s *store.URLSourceSettings) { s.MaxHeight = 10 },
+		"bitrate bajo":    func(s *store.URLSourceSettings) { s.VideoKbps = 100 },
+		"clave cada 5 s":  func(s *store.URLSourceSettings) { s.KeyframeSeconds = 5 },
+		"clave cada 0 s":  func(s *store.URLSourceSettings) { s.KeyframeSeconds = 0 },
 		"sin url":         func(s *store.URLSourceSettings) { s.Sources[1].URL = "  " },
 		"url enorme":      func(s *store.URLSourceSettings) { s.Sources[0].URL = "https://x/" + strings.Repeat("a", 3000) },
 		"nombre largo":    func(s *store.URLSourceSettings) { s.Sources[0].Name = strings.Repeat("ñ", 81) },
@@ -89,5 +97,13 @@ func TestSaveURLSourceValidaSinTocarNada(t *testing.T) {
 	s, _ := db.URLSourceSettings(ctx)
 	if s.StallSeconds != 15 || len(s.Sources) != 2 {
 		t.Errorf("un guardado inválido modificó la configuración: %+v", s)
+	}
+}
+
+func TestAutoVideoKbps(t *testing.T) {
+	for h, quiero := range map[int]int{360: 2500, 480: 2500, 720: 4500, 1080: 6800, 1440: 13000} {
+		if got := store.AutoVideoKbps(h); got != quiero {
+			t.Errorf("AutoVideoKbps(%d) = %d, quería %d", h, got, quiero)
+		}
 	}
 }

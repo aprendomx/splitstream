@@ -271,6 +271,7 @@ Everything is driven by environment variables:
 | `SPLITSTREAM_YOUTUBE_QUOTA` | `10000` | Daily quota of the Google Cloud project; the real limit is set by Google, here it is only declared so that the panel can show it next to the spend in the chat quota bar |
 | `SPLITSTREAM_RECORDINGS_DIR` | `recordings/` next to the database | Where recording files are written |
 | `SPLITSTREAM_FFMPEG` / `SPLITSTREAM_YTDLP` | `ffmpeg` / `yt-dlp` from `PATH` | Executables the URL source uses; set them if the service cannot find them |
+| `SPLITSTREAM_FFMPEG_ENCODER` | `h264_videotoolbox` on Mac, `libx264` elsewhere | H.264 encoder used when the URL source re-encodes video |
 | `SPLITSTREAM_TLS_DOMAIN` | empty | With a value, built-in TLS with Let's Encrypt for that domain; the panel moves to `:443` |
 | `SPLITSTREAM_TLS_CACHE_DIR` | `tls-cache/` next to the database | Let's Encrypt account and certificates |
 | `SPLITSTREAM_TLS_CERT_FILE` / `SPLITSTREAM_TLS_KEY_FILE` | empty | Your own certificate in PEM, instead of the domain |

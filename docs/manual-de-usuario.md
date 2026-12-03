@@ -231,6 +231,17 @@ curl -c /tmp/ss.cookie -H 'Content-Type: application/json' \
 curl -b /tmp/ss.cookie -X POST http://localhost:8080/api/url-source/start
 ```
 
+**Copiar o recodificar.** Por defecto el video se copia tal cual llega: casi no gasta
+CPU, pero hereda lo que traiga la fuente. El directo de Gobierno de México, por ejemplo,
+trae un fotograma clave cada 5 s, y YouTube avisa de que con más de 4 puede haber búfer.
+Con **Recodificar video** (en Ajustes), Splitstream hace lo que hacía OBS: fotogramas
+clave fijos (cada 2 s por defecto), bitrate constante y la misma resolución venga de la
+fuente que venga, lo que también hace más limpio el cambio al respaldo. En Mac usa el
+codificador de hardware (VideoToolbox), que apenas mueve la CPU; en Linux, libx264, que
+sí pide un par de núcleos para 1080p60. El bitrate en 0 es automático: 6800 kbps en
+1080p, 4500 en 720p, lo que recomienda YouTube. Cuenta con tu subida: son ese bitrate por
+cada destino.
+
 **Lo que necesita el servidor.** `ffmpeg` siempre, y `yt-dlp` para las fuentes de YouTube
 (un HLS o RTMP directo no lo necesita). En Mac: `brew install ffmpeg yt-dlp`. Si el
 servicio corre con un `PATH` mínimo y no los encuentra, indica su ruta con

@@ -161,6 +161,147 @@ func TestURLSourceFailoverEndToEnd(t *testing.T) {
 	}
 }
 
+// TestURLSourceTranscodeEndToEnd: lo mismo que el anterior, pero recodificando. La
+// principal (640x360) y el respaldo (1280x720) tienen que salir en una sola grabación a la
+// MISMA resolución —el respaldo se reduce a la altura máxima— y con un fotograma clave
+// cada 2 s de principio a fin, aunque las fuentes traigan otros.
+func TestURLSourceTranscodeEndToEnd(t *testing.T) {
+	requireTool(t, "ffmpeg")
+	requireTool(t, "ffprobe")
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	// 1. Dos HLS de prueba, distintos en tamaño y tono.
+	dir := t.TempDir()
+	genHLS(t, ctx, filepath.Join(dir, "a"), "640x360", 440, 6)
+	genHLS(t, ctx, filepath.Join(dir, "b"), "1280x720", 880, 8)
+	srv := httptest.NewServer(http.FileServer(http.Dir(dir)))
+	defer srv.Close()
+
+	// 2. Motor con la grabación como único destino.
+	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { time.Sleep(300 * time.Millisecond); db.Close() }()
+	cipher := testCipher(t)
+	if err := db.Bootstrap(ctx, cipher); err != nil {
+		t.Fatal(err)
+	}
+	on, seg := true, 0
+	if _, err := db.UpdateRecordingSettings(ctx, store.RecordingSettingsPatch{Enabled: &on, SegmentMin: &seg}); err != nil {
+		t.Fatal(err)
+	}
+	recDir := t.TempDir()
+	factory := sinks.NewFactory(db, cipher, nil)
+	factory.SetRecordingsDir(recDir)
+	hub := relay.NewHub(nil)
+	defer hub.Close()
+	engine := relay.NewEngine(relay.EngineConfig{Hub: hub, Store: adapter{db}})
+	engine.SetSinkProvider(func(sessionID int64) ([]*relay.Sink, error) {
+		rec, err := factory.BuildRecorder(ctx, sessionID)
+		if err != nil || rec == nil {
+			t.Errorf("BuildRecorder: %v", err)
+			return nil, err
+		}
+		return []*relay.Sink{rec}, nil
+	})
+
+	// 3. Supervisor con el ffmpeg de verdad.
+	res := &hlsResolver{
+		urls:   map[string]string{"a": srv.URL + "/a/index.m3u8", "b": srv.URL + "/b/index.m3u8"},
+		opened: map[string]bool{},
+	}
+	var mu sync.Mutex
+	var eventos []string
+	sup := pull.New(pull.Deps{
+		Engine:   engine,
+		Resolver: res,
+		Runner:   openMarker{inner: pull.FFmpeg{Encoder: "libx264"}, res: res},
+		Events: func(level, kind, msg string) {
+			mu.Lock()
+			eventos = append(eventos, kind+": "+msg)
+			mu.Unlock()
+		},
+	})
+	err = sup.Start(ctx, pull.Config{
+		Sources:      []pull.Source{{Name: "principal", URL: "a"}, {Name: "respaldo", URL: "b"}},
+		StallTimeout: 5 * time.Second, EndGrace: time.Minute, PollInterval: 5 * time.Second,
+		Encode: &pull.Encode{Kbps: 1500, KeyframeSeconds: 2, MaxHeight: 360},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fin := time.Now().Add(60 * time.Second)
+	for sup.Running() && time.Now().Before(fin) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if sup.Running() {
+		sup.Stop()
+		t.Fatalf("la sesión no terminó sola; eventos: %v", eventos)
+	}
+	mu.Lock()
+	t.Logf("eventos:\n  %s", strings.Join(eventos, "\n  "))
+	mu.Unlock()
+	for _, quiero := range []string{"url_source_failover: cambio a respaldo", "url_source_ended"} {
+		if !strings.Contains(strings.Join(eventos, "\n"), quiero) {
+			t.Errorf("falta el evento %q", quiero)
+		}
+	}
+	for engine.SessionID() != 0 && time.Now().Before(fin) {
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// 4. Una sola sesión, una sola grabación.
+	grabaciones, err := db.ListRecordings(ctx, 0, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(grabaciones) != 1 {
+		t.Fatalf("grabaciones = %d, quería 1: el cambio de fuente no debe abrir otra sesión", len(grabaciones))
+	}
+	archivo := filepath.Join(recDir, filepath.FromSlash(grabaciones[0].Path))
+
+	dur := ffprobeDuration(t, ctx, archivo)
+	if dur < 12.5 || dur > 15.5 {
+		t.Errorf("duración = %.2f s, quería ~14 (6 + 8)", dur)
+	}
+	// Decodificar entero: un timestamp que retrocede o un sequence header mal reenviado
+	// salen aquí como errores del decodificador.
+	out, err := exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-i", archivo, "-f", "null", "-").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "" {
+		t.Errorf("la grabación no decodifica limpia: %v\n%s", err, out)
+	}
+	// Una sola resolución en toda la grabación: el respaldo de 720p salió reducido.
+	dims, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "v:0",
+		"-show_entries", "frame=width,height", "-of", "csv=p=0", archivo).Output()
+	if err != nil {
+		t.Fatalf("ffprobe frames: %v", err)
+	}
+	vistos := map[string]bool{}
+	for _, l := range strings.Split(strings.TrimSpace(string(dims)), "\n") {
+		vistos[strings.Trim(l, ",")] = true
+	}
+	if len(vistos) != 1 || !vistos["640,360"] {
+		t.Errorf("resoluciones en la grabación: %v; quería solo 640,360", vistos)
+	}
+	// Fotogramas clave cada 2 s, también a través del cambio de fuente.
+	claves, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "v:0",
+		"-skip_frame", "nokey", "-show_entries", "frame=pts_time", "-of", "csv=p=0", archivo).Output()
+	if err != nil {
+		t.Fatalf("ffprobe claves: %v", err)
+	}
+	var prev float64 = -1
+	for _, l := range strings.Split(strings.TrimSpace(string(claves)), "\n") {
+		v, _ := strconv.ParseFloat(strings.Trim(l, ","), 64)
+		if prev >= 0 && v-prev > 2.2 {
+			t.Errorf("hay %.2f s entre dos fotogramas clave (en %.2f): quería 2 como máximo", v-prev, v)
+		}
+		prev = v
+	}
+}
+
 // openMarker marca la fuente como abierta para que el resolvedor la dé por terminada la
 // siguiente vez.
 type openMarker struct {
@@ -168,7 +309,8 @@ type openMarker struct {
 	res   *hlsResolver
 }
 
-func (o openMarker) Open(ctx context.Context, media, audio string) (io.ReadCloser, func() error, error) {
+func (o openMarker) Open(ctx context.Context, spec pull.OpenSpec) (io.ReadCloser, func() error, error) {
+	media := spec.Media
 	o.res.mu.Lock()
 	for src, u := range o.res.urls {
 		if u == media {
@@ -176,7 +318,7 @@ func (o openMarker) Open(ctx context.Context, media, audio string) (io.ReadClose
 		}
 	}
 	o.res.mu.Unlock()
-	return o.inner.Open(ctx, media, audio)
+	return o.inner.Open(ctx, spec)
 }
 
 func genHLS(t *testing.T, ctx context.Context, dir, size string, freq, secs int) {

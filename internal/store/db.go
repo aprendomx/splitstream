@@ -18,7 +18,7 @@ import (
 )
 
 // SchemaVersion es la última migración incluida en el binario.
-const SchemaVersion = 10
+const SchemaVersion = 11
 
 //go:embed migrations/*.sql
 var migrationsFS embed.FS

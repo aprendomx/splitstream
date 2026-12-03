@@ -48,6 +48,8 @@ type Config struct {
 	ReturnToPrimary bool
 	// MaxHeight acota la resolución que se pide a cada fuente (0 = 1080).
 	MaxHeight int
+	// Encode, si no es nil, recodifica el video en vez de copiarlo (runner.go).
+	Encode *Encode
 }
 
 // Valores por defecto. Están pensados para un directo de YouTube por HLS, cuyos
@@ -403,7 +405,7 @@ func (s *Supervisor) play(ctx context.Context, idx int, res Resolved, tl *timeli
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	stream, wait, err := s.deps.Runner.Open(runCtx, res.MediaURL, res.AudioURL)
+	stream, wait, err := s.deps.Runner.Open(runCtx, OpenSpec{Media: res.MediaURL, Audio: res.AudioURL, Encode: s.cfg.Encode})
 	if err != nil {
 		return err.Error(), nil, false
 	}

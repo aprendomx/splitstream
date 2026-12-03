@@ -67,6 +67,8 @@ var traducciones = map[string]string{
 	"el intervalo de consulta debe estar entre 5 y 600 segundos":                       "the polling interval must be between 5 and 600 seconds",
 	"la resolución máxima debe estar entre 144 y 4320":                                 "the maximum resolution must be between 144 and 4320",
 	"caben como máximo {0} fuentes":                                                    "at most {0} sources fit",
+	"el bitrate de video debe estar entre 500 y 51000 kbps, o en 0 para automático":    "the video bitrate must be between 500 and 51000 kbps, or 0 for automatic",
+	"los fotogramas clave deben ir cada 1 a 4 segundos":                                "keyframes must be every 1 to 4 seconds",
 	"cada fuente necesita una URL":                                                     "every source needs a URL",
 	"la URL de la fuente es demasiado larga":                                           "the source URL is too long",
 	"el nombre de la fuente admite como máximo {0} caracteres":                         "the source name takes at most {0} characters",
