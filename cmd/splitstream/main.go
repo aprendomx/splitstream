@@ -227,6 +227,12 @@ func run(ctx context.Context, out io.Writer) error {
 	logger := slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: cfg.LogLevel}))
 	slog.SetDefault(logger)
 
+	// Como servicio (brew services, systemd) el PATH es el mínimo y no incluye donde viven
+	// ffmpeg, yt-dlp y deno: se completa antes de que nadie los busque.
+	if agregadas := config.CompletarPATH(os.Getenv, os.Setenv, config.EsCarpeta); len(agregadas) > 0 {
+		logger.Info("PATH completado para encontrar ffmpeg y yt-dlp", "agregadas", agregadas)
+	}
+
 	cipher, err := crypto.NewCipher(cfg.MasterKey)
 	if err != nil {
 		return fmt.Errorf("inicializar el cifrado: %w", err)
