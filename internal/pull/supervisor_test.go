@@ -94,6 +94,21 @@ func (f *fakeRunner) Open(ctx context.Context, media, _ string) (io.ReadCloser, 
 		if err := w.preamble(); err != nil {
 			return
 		}
+		if mode == "burst" || mode == "burststall" {
+			// Como un HLS en vivo: 3 s de media de golpe.
+			for n := 0; n < 90; n++ {
+				if err := w.frame(n, uint32(n*33)); err != nil {
+					return
+				}
+			}
+			if mode == "burst" {
+				_ = pw.Close()
+				return
+			}
+			<-ctx.Done()
+			_ = pw.CloseWithError(ctx.Err())
+			return
+		}
 		// Los timestamps de cada proceso arrancan en 0, como los de ffmpeg.
 		for n := 0; ; n++ {
 			if mode != "ok" && n == 5 {
@@ -121,6 +136,7 @@ func (f *fakeRunner) Open(ctx context.Context, media, _ string) (io.ReadCloser, 
 
 type fakeEngine struct {
 	mu       sync.Mutex
+	vidAt    []time.Time
 	starts   int
 	ends     int
 	busy     bool
@@ -147,6 +163,7 @@ func (e *fakeEngine) OnMessage(m *relay.Message) {
 			e.retroces++
 		}
 		e.lastVid = m.Timestamp
+		e.vidAt = append(e.vidAt, time.Now())
 	}
 	e.msgs = append(e.msgs, *m)
 }
@@ -209,7 +226,7 @@ func testConfig(urls ...string) Config {
 
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(6 * time.Second)
 	for time.Now().Before(deadline) {
 		if cond() {
 			return
@@ -463,4 +480,56 @@ func TestRespaldoQueSeCongelaConRegresoActivo(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("Stop no volvió: interbloqueo")
 	}
+}
+
+// TestUnaRafagaSaleARitmoReal: 3 s de media que ffmpeg suelta de golpe tienen que entrar al
+// motor repartidos en ~3 s. Si entraran de golpe desbordarían la cola de cada destino
+// (3 s como máximo) y el panel avisaría «descartando vídeo» con la red sobrada.
+func TestUnaRafagaSaleARitmoReal(t *testing.T) {
+	h := newHarness()
+	h.res.set("a", StatusLive, "va")
+	h.run.setMode("a", "burst")
+	cfg := testConfig("a")
+	cfg.StallTimeout = 10 * time.Second
+	if err := h.sup.Start(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "recibir la primera ráfaga", func() bool {
+		h.eng.mu.Lock()
+		defer h.eng.mu.Unlock()
+		return len(h.eng.vidAt) >= 90
+	})
+	h.sup.Stop()
+	h.eng.mu.Lock()
+	vids := append([]time.Time(nil), h.eng.vidAt...)
+	h.eng.mu.Unlock()
+	if len(vids) < 90 {
+		t.Fatalf("llegaron %d frames de 90", len(vids))
+	}
+	// Solo la primera ráfaga: después la fuente se reabre y vuelve a soltar otra.
+	if dur := vids[89].Sub(vids[0]); dur < 2700*time.Millisecond {
+		t.Errorf("3 s de media entraron al motor en %s: no se repartieron a ritmo real", dur)
+	}
+}
+
+// TestElCongelamientoSeMideEnLaLlegada: con el reparto a ritmo real, lo que sale va por
+// detrás de lo que llega. Una fuente que suelta 3 s y se congela tiene que darse por
+// congelada StallTimeout después de su último frame RECIBIDO, no después de que se acabe
+// de repartir lo que tenía guardado.
+func TestElCongelamientoSeMideEnLaLlegada(t *testing.T) {
+	h := newHarness()
+	h.res.set("a", StatusLive, "va")
+	h.res.set("b", StatusLive, "vb")
+	h.run.setMode("a", "burststall")
+	cfg := testConfig("a", "b")
+	cfg.StallTimeout = 500 * time.Millisecond
+	inicio := time.Now()
+	if err := h.sup.Start(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "pasar a b", func() bool { return h.run.openCount("b") >= 1 })
+	if d := time.Since(inicio); d > 2*time.Second {
+		t.Errorf("cambió a los %s; con 3 s guardados y 500 ms de umbral debía cambiar a ~0,5 s", d)
+	}
+	h.sup.Stop()
 }
