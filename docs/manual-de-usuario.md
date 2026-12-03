@@ -236,11 +236,14 @@ CPU, pero hereda lo que traiga la fuente. El directo de Gobierno de México, por
 trae un fotograma clave cada 5 s, y YouTube avisa de que con más de 4 puede haber búfer.
 Con **Recodificar video** (en Ajustes), Splitstream hace lo que hacía OBS: fotogramas
 clave fijos (cada 2 s por defecto), bitrate constante y la misma resolución venga de la
-fuente que venga, lo que también hace más limpio el cambio al respaldo. En Mac usa el
-codificador de hardware (VideoToolbox), que apenas mueve la CPU; en Linux, libx264, que
-sí pide un par de núcleos para 1080p60. El bitrate en 0 es automático: 6800 kbps en
-1080p, 4500 en 720p, lo que recomienda YouTube. Cuenta con tu subida: son ese bitrate por
-cada destino.
+fuente que venga, lo que también hace más limpio el cambio al respaldo. Usa libx264 con
+bitrate constante de verdad: rellena cuando la imagen está quieta, así que YouTube no
+avisa de que el bitrate va bajo. En un Mac con Apple Silicon le sobra velocidad; en un
+servidor Linux pide un par de núcleos para 1080p60. El codificador de hardware del Mac
+(`SPLITSTREAM_FFMPEG_ENCODER=h264_videotoolbox`) casi no gasta CPU, pero no rellena: con
+una escena quieta entrega mucho menos del bitrate pedido. El bitrate en 0 es automático:
+6800 kbps en 1080p, 4500 en 720p, lo que recomienda YouTube. Cuenta con tu subida: son
+ese bitrate por cada destino.
 
 **Lo que necesita el servidor.** `ffmpeg` siempre, y `yt-dlp` para las fuentes de YouTube
 (un HLS o RTMP directo no lo necesita). En Mac: `brew install ffmpeg yt-dlp`. Si el
