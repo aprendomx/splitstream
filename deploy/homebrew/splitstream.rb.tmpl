@@ -36,7 +36,10 @@ class Splitstream < Formula
     run [opt_bin/"splitstream"]
     keep_alive true
     working_dir var/"splitstream"
-    environment_variables SPLITSTREAM_DB_PATH: var/"splitstream/splitstream.db"
+    # launchd arranca el servicio con un PATH mínimo: sin el de Homebrew, la fuente por URL
+    # no encuentra ffmpeg ni yt-dlp, y yt-dlp no encuentra deno.
+    environment_variables PATH:                std_service_path_env,
+                          SPLITSTREAM_DB_PATH: var/"splitstream/splitstream.db"
     log_path var/"log/splitstream.log"
     error_log_path var/"log/splitstream.log"
   end
