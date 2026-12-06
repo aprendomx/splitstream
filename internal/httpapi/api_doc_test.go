@@ -35,7 +35,7 @@ var dtosDocumentados = []any{
 	reorderRequest{}, rotateKeyRequest{}, rotateKeyResponse{}, sessionDTO{},
 	sessionDetailDTO{}, sessionSummaryDTO{}, setupEstadoDTO{}, setupRequest{}, statusDTO{},
 	testSkippedDTO{}, toggleAllRequest{}, updateDTO{}, urlSourceDTO{}, urlSourceItemDTO{},
-	urlSourceRunDTO{}, urlSourceSettingsDTO{}, urlSourceStartRequest{}, urlSourceStateDTO{},
+	urlSourceRunDTO{}, urlSourceSettingsDTO{}, urlSourcePutRequest{}, urlSourceStartRequest{}, urlSourceStateDTO{},
 	urlSourceToolsDTO{}, webhookCreate{}, webhookDTO{}, webhookPatch{},
 }
 

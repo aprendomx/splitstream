@@ -42,10 +42,36 @@ type urlSourceSettingsDTO struct {
 	MaxHeight       int  `json:"max_height"`
 	// Transcode recodifica el video (fotogramas clave fijos, bitrate constante) en vez de
 	// copiarlo tal cual. VideoKbps 0 = automático según max_height.
-	Transcode       bool               `json:"transcode"`
-	VideoKbps       int                `json:"video_kbps"`
-	KeyframeSeconds int                `json:"keyframe_seconds"`
-	Sources         []urlSourceItemDTO `json:"sources"`
+	Transcode       bool `json:"transcode"`
+	VideoKbps       int  `json:"video_kbps"`
+	KeyframeSeconds int  `json:"keyframe_seconds"`
+	// Reels de espera: se emite un reel mientras el directo no trae audio. El umbral
+	// (dB), el audio sostenido que da por iniciado el directo (ms) y el tope de espera
+	// (minutos, 0 = sin límite).
+	ReelsEnabled        bool               `json:"reels_enabled"`
+	AudioThresholdDB    int                `json:"audio_threshold_db"`
+	AudioMinMS          int                `json:"audio_min_ms"`
+	AudioMaxWaitMinutes int                `json:"audio_max_wait_minutes"`
+	Sources             []urlSourceItemDTO `json:"sources"`
+}
+
+// urlSourcePutRequest es el cuerpo de PUT /api/url-source. Los ajustes de reels son
+// punteros: un cliente anterior que no los manda conserva lo guardado.
+type urlSourcePutRequest struct {
+	StallSeconds        int                `json:"stall_seconds"`
+	EndGraceSeconds     int                `json:"end_grace_seconds"`
+	WaitMinutes         int                `json:"wait_minutes"`
+	PollSeconds         int                `json:"poll_seconds"`
+	ReturnToPrimary     bool               `json:"return_to_primary"`
+	MaxHeight           int                `json:"max_height"`
+	Transcode           bool               `json:"transcode"`
+	VideoKbps           int                `json:"video_kbps"`
+	KeyframeSeconds     int                `json:"keyframe_seconds"`
+	ReelsEnabled        *bool              `json:"reels_enabled"`
+	AudioThresholdDB    *int               `json:"audio_threshold_db"`
+	AudioMinMS          *int               `json:"audio_min_ms"`
+	AudioMaxWaitMinutes *int               `json:"audio_max_wait_minutes"`
+	Sources             []urlSourceItemDTO `json:"sources"`
 }
 
 // urlSourceStateDTO es lo que se sabe de una fuente durante una sesión.
@@ -70,6 +96,10 @@ type urlSourceRunDTO struct {
 	WaitUntil *time.Time          `json:"wait_until"`
 	Switches  int                 `json:"switches"`
 	Sources   []urlSourceStateDTO `json:"sources"`
+	// Reel es el reel que suena, si hay. AwaitingAudio: hay un directo abierto y su audio
+	// aún no ha empezado.
+	Reel          string `json:"reel"`
+	AwaitingAudio bool   `json:"awaiting_audio"`
 }
 
 // urlSourceToolsDTO dice si el servidor tiene lo que la fuente por URL necesita.
@@ -81,6 +111,9 @@ type urlSourceToolsDTO struct {
 	// AutoVideoKbps es el bitrate que usaría la recodificación en automático con la
 	// resolución máxima guardada.
 	AutoVideoKbps int `json:"auto_video_kbps"`
+	// ReelsDir es la carpeta donde dejar los reels; ReelsCount, cuántos hay.
+	ReelsDir   string `json:"reels_dir"`
+	ReelsCount int    `json:"reels_count"`
 }
 
 // urlSourceDTO es la respuesta de GET y PUT /api/url-source.
@@ -101,7 +134,9 @@ func settingsToDTO(s *store.URLSourceSettings) urlSourceSettingsDTO {
 		StallSeconds: s.StallSeconds, EndGraceSeconds: s.EndGraceSeconds, WaitMinutes: s.WaitMinutes,
 		PollSeconds: s.PollSeconds, ReturnToPrimary: s.ReturnToPrimary, MaxHeight: s.MaxHeight,
 		Transcode: s.Transcode, VideoKbps: s.VideoKbps, KeyframeSeconds: s.KeyframeSeconds,
-		Sources: make([]urlSourceItemDTO, len(s.Sources)),
+		ReelsEnabled: s.ReelsEnabled, AudioThresholdDB: s.AudioThresholdDB, AudioMinMS: s.AudioMinMS,
+		AudioMaxWaitMinutes: s.AudioMaxWaitMinutes,
+		Sources:             make([]urlSourceItemDTO, len(s.Sources)),
 	}
 	for i, src := range s.Sources {
 		out.Sources[i] = urlSourceItemDTO{Name: src.Name, URL: src.URL}
@@ -117,6 +152,7 @@ func (s *Server) urlSourceRun() urlSourceRunDTO {
 	st := s.urlSource.Status()
 	out.State, out.Current, out.StartedAt, out.WaitUntil, out.Switches =
 		string(st.State), st.Current, st.StartedAt, st.WaitUntil, st.Switches
+	out.Reel, out.AwaitingAudio = st.Reel, st.AwaitingAudio
 	for _, src := range st.Sources {
 		out.Sources = append(out.Sources, urlSourceStateDTO{
 			Name: src.Name, URL: src.URL, Status: string(src.Status), VideoID: src.VideoID,
@@ -128,7 +164,14 @@ func (s *Server) urlSourceRun() urlSourceRunDTO {
 }
 
 func (s *Server) urlSourceTools(st *store.URLSourceSettings) urlSourceToolsDTO {
-	out := urlSourceToolsDTO{Encoder: s.urlEncoder, AutoVideoKbps: store.AutoVideoKbps(st.MaxHeight)}
+	out := urlSourceToolsDTO{
+		Encoder: s.urlEncoder, AutoVideoKbps: store.AutoVideoKbps(st.MaxHeight), ReelsDir: s.reelsDir,
+	}
+	if s.reelsDir != "" {
+		if reels, err := pull.ListReels(s.reelsDir); err == nil {
+			out.ReelsCount = len(reels)
+		}
+	}
 	if s.urlTools != nil {
 		out.FFmpeg, out.YtDlp = s.urlTools()
 	}
@@ -154,7 +197,7 @@ func (s *Server) handleGetURLSource(w http.ResponseWriter, r *http.Request) {
 // lo nuevo vale para la siguiente. Cambiar la lista a mitad de emisión, con fuentes ya
 // fijadas a su video, abriría más preguntas de las que resuelve.
 func (s *Server) handlePutURLSource(w http.ResponseWriter, r *http.Request) {
-	var in urlSourceSettingsDTO
+	var in urlSourcePutRequest
 	if !decodeBody(w, r, &in) {
 		return
 	}
@@ -167,8 +210,7 @@ func (s *Server) handlePutURLSource(w http.ResponseWriter, r *http.Request) {
 		PollSeconds: in.PollSeconds, ReturnToPrimary: in.ReturnToPrimary, MaxHeight: in.MaxHeight,
 		Transcode: in.Transcode, VideoKbps: in.VideoKbps, KeyframeSeconds: in.KeyframeSeconds,
 	}
-	// Los ajustes de reels aún no viajan por esta API: se conservan los guardados para que
-	// un PUT no los reinicie ni los invalide.
+	// Lo que el cuerpo no trae de los reels se conserva de lo guardado.
 	actual, err := s.db.URLSourceSettings(r.Context())
 	if err != nil {
 		s.writeStoreError(w, err)
@@ -176,6 +218,18 @@ func (s *Server) handlePutURLSource(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg.ReelsEnabled, cfg.AudioThresholdDB = actual.ReelsEnabled, actual.AudioThresholdDB
 	cfg.AudioMinMS, cfg.AudioMaxWaitMinutes = actual.AudioMinMS, actual.AudioMaxWaitMinutes
+	if in.ReelsEnabled != nil {
+		cfg.ReelsEnabled = *in.ReelsEnabled
+	}
+	if in.AudioThresholdDB != nil {
+		cfg.AudioThresholdDB = *in.AudioThresholdDB
+	}
+	if in.AudioMinMS != nil {
+		cfg.AudioMinMS = *in.AudioMinMS
+	}
+	if in.AudioMaxWaitMinutes != nil {
+		cfg.AudioMaxWaitMinutes = *in.AudioMaxWaitMinutes
+	}
 	for i, src := range in.Sources {
 		if err := pull.ValidateURL(src.URL); err != nil {
 			writeError(w, http.StatusBadRequest, codeInvalidInput, mensajeFuenteInvalida(i+1))
@@ -252,12 +306,32 @@ func (s *Server) handleStartURLSource(w http.ResponseWriter, r *http.Request) {
 		ReturnToPrimary: st.ReturnToPrimary,
 		MaxHeight:       st.MaxHeight,
 	}
-	if st.Transcode {
+	// Con reels el reel y el directo comparten conexión: la salida es de formato fijo
+	// aunque la recodificación esté apagada.
+	if st.Transcode || st.ReelsEnabled {
 		kbps := st.VideoKbps
 		if kbps == 0 {
 			kbps = store.AutoVideoKbps(st.MaxHeight)
 		}
-		cfg.Encode = &pull.Encode{Kbps: kbps, KeyframeSeconds: st.KeyframeSeconds, MaxHeight: st.MaxHeight}
+		cfg.Encode = &pull.Encode{
+			Kbps: kbps, KeyframeSeconds: st.KeyframeSeconds, MaxHeight: st.MaxHeight, Fixed: st.ReelsEnabled,
+		}
+	}
+	if st.ReelsEnabled {
+		cfg.Reels = &pull.ReelsConfig{Dir: s.reelsDir}
+	}
+	alAudio, err := s.hayDestinoAlAudio(ctx)
+	if err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	if st.ReelsEnabled || alAudio {
+		cfg.Audio = &pull.AudioWait{
+			ThresholdDB:   float64(st.AudioThresholdDB),
+			Min:           time.Duration(st.AudioMinMS) * time.Millisecond,
+			MaxWait:       time.Duration(st.AudioMaxWaitMinutes) * time.Minute,
+			RecordAtAudio: st.ReelsEnabled,
+		}
 	}
 	if in.WaitMinutes != nil {
 		cfg.WaitLive = time.Duration(*in.WaitMinutes) * time.Minute
@@ -291,6 +365,20 @@ func (s *Server) handleStopURLSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeURLSource(w, st)
+}
+
+// hayDestinoAlAudio dice si algún destino habilitado conecta cuando llega el audio.
+func (s *Server) hayDestinoAlAudio(ctx context.Context) (bool, error) {
+	dests, err := s.db.ListDestinations(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, d := range dests {
+		if d.Enabled && d.ConnectOn == store.ConnectOnAudio {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // necesitaYtDlp dice si alguna fuente no es un flujo directo.

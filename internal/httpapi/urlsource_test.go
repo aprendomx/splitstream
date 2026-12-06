@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aprendomx/splitstream/internal/pull"
+	"github.com/aprendomx/splitstream/internal/store"
 )
 
 type fakeURLSource struct {
@@ -238,5 +242,123 @@ func TestURLSourceRecodificar(t *testing.T) {
 	do(t, srv, cookies, http.MethodPost, "/api/url-source/start", "")
 	if e := fu.started[2].Encode; e == nil || e.Kbps != 4000 {
 		t.Errorf("Encode = %+v, quería 4000 kbps", e)
+	}
+}
+
+const ajustesReels = `{"stall_seconds":15,"end_grace_seconds":240,"wait_minutes":20,"poll_seconds":20,
+	"return_to_primary":true,"max_height":720,"reels_enabled":true,"audio_threshold_db":-50,
+	"audio_min_ms":2000,"audio_max_wait_minutes":5,"sources":[
+	{"name":"A","url":"https://www.youtube.com/@a/live"}]}`
+
+func TestURLSourceReelsAjustes(t *testing.T) {
+	srv, _, _, _, cookies := newDestServer(t)
+	srv.urlSource = &fakeURLSource{}
+
+	rec := do(t, srv, cookies, http.MethodPut, "/api/url-source", ajustesReels)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT: %d — %s", rec.Code, rec.Body.String())
+	}
+	rec = do(t, srv, cookies, http.MethodGet, "/api/url-source", "")
+	s := decodeURLSource(t, rec.Body.Bytes()).Settings
+	if !s.ReelsEnabled || s.AudioThresholdDB != -50 || s.AudioMinMS != 2000 || s.AudioMaxWaitMinutes != 5 {
+		t.Errorf("GET = %+v", s)
+	}
+
+	// Un PUT antiguo, sin los campos, conserva lo guardado.
+	rec = do(t, srv, cookies, http.MethodPut, "/api/url-source", fuentesMananera)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT antiguo: %d — %s", rec.Code, rec.Body.String())
+	}
+	s = decodeURLSource(t, rec.Body.Bytes()).Settings
+	if !s.ReelsEnabled || s.AudioThresholdDB != -50 || s.AudioMinMS != 2000 || s.AudioMaxWaitMinutes != 5 {
+		t.Errorf("PUT sin campos cambió los ajustes: %+v", s)
+	}
+
+	// Reels sin espera al directo no tiene sentido.
+	rec = do(t, srv, cookies, http.MethodPut, "/api/url-source",
+		`{"stall_seconds":15,"end_grace_seconds":240,"wait_minutes":0,"poll_seconds":20,"max_height":720,
+		"reels_enabled":true,"sources":[]}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("reels con wait_minutes 0: %d — %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestURLSourceStartConReels(t *testing.T) {
+	srv, db, _, _, cookies := newDestServer(t)
+	fu := &fakeURLSource{}
+	srv.urlSource = fu
+	srv.urlTools = func() (bool, bool) { return true, true }
+	srv.reelsDir = "/datos/reels"
+
+	do(t, srv, cookies, http.MethodPut, "/api/url-source", ajustesReels)
+	if rec := do(t, srv, cookies, http.MethodPost, "/api/url-source/start", ""); rec.Code != http.StatusOK {
+		t.Fatalf("start: %d — %s", rec.Code, rec.Body.String())
+	}
+	cfg := fu.started[0]
+	if cfg.Encode == nil || !cfg.Encode.Fixed || cfg.Encode.MaxHeight != 720 || cfg.Encode.Kbps == 0 ||
+		cfg.Encode.KeyframeSeconds != 2 {
+		t.Errorf("Encode = %+v", cfg.Encode)
+	}
+	if cfg.Reels == nil || cfg.Reels.Dir != "/datos/reels" {
+		t.Errorf("Reels = %+v", cfg.Reels)
+	}
+	if cfg.Audio == nil || !cfg.Audio.RecordAtAudio || cfg.Audio.ThresholdDB != -50 ||
+		cfg.Audio.Min != 2*time.Second || cfg.Audio.MaxWait != 5*time.Minute {
+		t.Errorf("Audio = %+v", cfg.Audio)
+	}
+
+	// Sin reels pero con un destino que conecta al audio.
+	do(t, srv, cookies, http.MethodPut, "/api/url-source", fuentesMananera)
+	st, _ := db.URLSourceSettings(context.Background())
+	st.ReelsEnabled = false
+	if _, err := db.SaveURLSourceSettings(context.Background(), *st); err != nil {
+		t.Fatal(err)
+	}
+	d := crearDest(t, db, srv, "yt", "k", true)
+	audio := store.ConnectOnAudio
+	if _, err := db.UpdateDestination(context.Background(), srv.cipher, d.ID, store.DestinationPatch{ConnectOn: &audio}); err != nil {
+		t.Fatal(err)
+	}
+	do(t, srv, cookies, http.MethodPost, "/api/url-source/start", "")
+	cfg = fu.started[1]
+	if cfg.Audio == nil || cfg.Reels != nil || cfg.Audio.RecordAtAudio {
+		t.Errorf("sin reels, con destino audio: Audio=%+v Reels=%+v", cfg.Audio, cfg.Reels)
+	}
+
+	// Sin reels ni destinos al audio.
+	start := store.ConnectOnStart
+	if _, err := db.UpdateDestination(context.Background(), srv.cipher, d.ID, store.DestinationPatch{ConnectOn: &start}); err != nil {
+		t.Fatal(err)
+	}
+	do(t, srv, cookies, http.MethodPost, "/api/url-source/start", "")
+	if cfg = fu.started[2]; cfg.Audio != nil || cfg.Reels != nil {
+		t.Errorf("sin nada: Audio=%+v Reels=%+v", cfg.Audio, cfg.Reels)
+	}
+}
+
+func TestURLSourceToolsReels(t *testing.T) {
+	srv, _, _, _, cookies := newDestServer(t)
+	srv.urlSource = &fakeURLSource{}
+	dir := t.TempDir()
+	srv.reelsDir = dir
+	for _, n := range []string{"a.mp4", "b.mp4"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := do(t, srv, cookies, http.MethodGet, "/api/url-source", "")
+	tools := decodeURLSource(t, rec.Body.Bytes()).Tools
+	if tools.ReelsDir != dir || tools.ReelsCount != 2 {
+		t.Errorf("tools = %+v", tools)
+	}
+}
+
+func TestURLSourceEstadoExponeReelYEspera(t *testing.T) {
+	srv, _, _, _, cookies := newDestServer(t)
+	srv.urlSource = &fakeURLSource{status: pull.Status{State: pull.StateReels, Current: -1, Reel: "intro.mp4", AwaitingAudio: true}}
+	rec := do(t, srv, cookies, http.MethodGet, "/api/url-source", "")
+	run := decodeURLSource(t, rec.Body.Bytes()).Run
+	if run.State != "reels" || run.Reel != "intro.mp4" || !run.AwaitingAudio {
+		t.Errorf("run = %+v", run)
 	}
 }

@@ -162,6 +162,9 @@ type destinationDTO struct {
 	KeyMask   string `json:"key_mask"`
 	Enabled   bool   `json:"enabled"`
 	SortOrder int    `json:"sort_order"`
+	// ConnectOn es cuándo conecta durante una sesión: start (al empezar) o audio (cuando
+	// el directo trae audio).
+	ConnectOn string `json:"connect_on"`
 	// LogoETag identifica la versión del logo del canal; vacío significa que no tiene.
 	// Con él, el panel decide si pinta un avatar y construye una URL que cambia cuando la
 	// imagen cambia, para que la caché del navegador no sirva la anterior.
@@ -196,7 +199,7 @@ func newDestinationDTO(d store.Destination, m *relay.Metrics, logoETag string) d
 	dto := destinationDTO{
 		ID: d.ID, Name: d.Name, Platform: string(d.Platform),
 		RTMPURL: d.RTMPURL, KeyMask: d.KeyMask, Enabled: d.Enabled,
-		SortOrder: d.SortOrder, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
+		SortOrder: d.SortOrder, ConnectOn: string(d.ConnectOn), CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
 		LogoETag: logoETag, KeyFromAPI: d.KeyFromAPI,
 	}
 	if m != nil {

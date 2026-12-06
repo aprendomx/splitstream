@@ -269,3 +269,17 @@ func TestMetricsIncludeRecording(t *testing.T) {
 		t.Errorf("free_bytes = %q", m["splitstream_recording_free_bytes"])
 	}
 }
+
+func TestGrabacionEnCalienteEsperaElAudio(t *testing.T) {
+	srv, _, eng, _, cookies := newDestServer(t)
+	fr := &fakeRecorder{}
+	srv.recorder = fr
+	eng.setSesion(relay.LiveSession{ID: 7, StartedAt: time.Now(), AudioPending: true, RecordAtAudio: true})
+
+	if rec := do(t, srv, cookies, http.MethodPatch, "/api/recording/settings", `{"enabled":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("encender: %d — %s", rec.Code, rec.Body.String())
+	}
+	if added, _ := eng.snapshotSinks(); len(added) != 0 || len(fr.llamadas) != 0 {
+		t.Errorf("la grabación arrancó antes del audio: added=%v llamadas=%v", added, fr.llamadas)
+	}
+}

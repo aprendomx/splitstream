@@ -938,3 +938,68 @@ func TestRetryUnknownDestinationIs404(t *testing.T) {
 		t.Fatalf("código = %d, quería 404: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestDestinoConnectOnAPI(t *testing.T) {
+	srv, db, _, _, cookies := newDestServer(t)
+	rec := do(t, srv, cookies, http.MethodPost, "/api/destinations",
+		`{"name":"yt","platform":"custom","rtmp_url":"rtmp://127.0.0.1:1935/live","key":"k","enabled":false,"connect_on":"audio"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("alta: %d — %s", rec.Code, rec.Body.String())
+	}
+	d := decodeDest(t, rec)
+	if d.ConnectOn != "audio" {
+		t.Errorf("alta: connect_on = %q", d.ConnectOn)
+	}
+	rec = do(t, srv, cookies, http.MethodPatch, destPath(d.ID), `{"connect_on":"start"}`)
+	if rec.Code != http.StatusOK || decodeDest(t, rec).ConnectOn != "start" {
+		t.Errorf("patch: %d — %s", rec.Code, rec.Body.String())
+	}
+	rec = do(t, srv, cookies, http.MethodPatch, destPath(d.ID), `{"connect_on":"luego"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("valor inválido: %d — %s", rec.Code, rec.Body.String())
+	}
+	rec = do(t, srv, cookies, http.MethodGet, "/api/destinations", "")
+	if !strings.Contains(rec.Body.String(), `"connect_on":"start"`) {
+		t.Errorf("lista sin connect_on: %s", rec.Body.String())
+	}
+	other := crearDest(t, db, srv, "otro", "k2", false)
+	if other.ConnectOn != store.ConnectOnStart {
+		t.Errorf("por defecto = %q", other.ConnectOn)
+	}
+}
+
+func TestApplyHotRespetaLaEsperaDelAudio(t *testing.T) {
+	srv, db, eng, _, cookies := newDestServer(t)
+	porAudio := crearDest(t, db, srv, "audio", "k1", false)
+	alInicio := crearDest(t, db, srv, "inicio", "k2", false)
+	audio := store.ConnectOnAudio
+	if _, err := db.UpdateDestination(context.Background(), srv.cipher, porAudio.ID, store.DestinationPatch{ConnectOn: &audio}); err != nil {
+		t.Fatal(err)
+	}
+	eng.setSesion(relay.LiveSession{ID: 7, StartedAt: time.Now(), AudioPending: true})
+
+	if rec := do(t, srv, cookies, http.MethodPatch, destPath(porAudio.ID), `{"enabled":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("audio: %d — %s", rec.Code, rec.Body.String())
+	}
+	added, removed := eng.snapshotSinks()
+	if len(added) != 0 {
+		t.Errorf("un destino audio se conectó con el audio pendiente: %v", added)
+	}
+	if len(removed) != 1 || removed[0] != porAudio.ID {
+		t.Errorf("debía quitar cualquier sink previo: %v", removed)
+	}
+
+	if rec := do(t, srv, cookies, http.MethodPatch, destPath(alInicio.ID), `{"enabled":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("inicio: %d — %s", rec.Code, rec.Body.String())
+	}
+	if added, _ = eng.snapshotSinks(); len(added) != 1 || added[0] != alInicio.ID {
+		t.Errorf("un destino start debe conectar: %v", added)
+	}
+
+	// Con el audio ya liberado, el destino audio conecta.
+	eng.setSesion(relay.LiveSession{ID: 7, StartedAt: time.Now()})
+	do(t, srv, cookies, http.MethodPatch, destPath(porAudio.ID), `{"name":"audio2"}`)
+	if added, _ = eng.snapshotSinks(); len(added) != 2 || added[1] != porAudio.ID {
+		t.Errorf("tras liberar el audio debía conectar: %v", added)
+	}
+}

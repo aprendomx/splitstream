@@ -53,6 +53,9 @@ type Config struct {
 	// por la misma razón que el archivo de clave: lo que hay que respaldar o mover va
 	// junto.
 	RecordingsDir string
+	// ReelsDir es la carpeta de los videos de espera (reels) de la fuente por URL. Por
+	// defecto junto a la base, como las grabaciones.
+	ReelsDir string
 	// FFmpegPath y YtDlpPath son los ejecutables que usa la fuente por URL. Por defecto se
 	// buscan en el PATH; la variable sirve cuando el servicio corre con un PATH mínimo
 	// (systemd, launchd) y no los encuentra.
@@ -118,6 +121,7 @@ func (c Config) LogValue() slog.Value {
 		slog.Int("retention_days", c.RetentionDays),
 		slog.Int("retention_max_events", c.RetentionMaxEvents),
 		slog.String("recordings_dir", c.RecordingsDir),
+		slog.String("reels_dir", c.ReelsDir),
 		slog.String("ffmpeg", c.FFmpegPath),
 		slog.String("yt_dlp", c.YtDlpPath),
 		slog.String("ffmpeg_encoder", c.FFmpegEncoder),
@@ -300,6 +304,7 @@ func LoadFrom(lookup func(string) (string, bool)) (*Config, error) {
 		UpdateCheck:  get("SPLITSTREAM_UPDATE_CHECK", "true") != "false",
 	}
 	cfg.RecordingsDir = get("SPLITSTREAM_RECORDINGS_DIR", filepath.Join(filepath.Dir(cfg.DBPath), "recordings"))
+	cfg.ReelsDir = get("SPLITSTREAM_REELS_DIR", filepath.Join(filepath.Dir(cfg.DBPath), "reels"))
 	cfg.FFmpegPath = get("SPLITSTREAM_FFMPEG", "ffmpeg")
 	cfg.YtDlpPath = get("SPLITSTREAM_YTDLP", "yt-dlp")
 	// Mismo valor que pull.DefaultEncoder, sin importar el paquete desde aquí.
