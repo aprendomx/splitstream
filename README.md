@@ -384,7 +384,9 @@ themselves.
   and the backup sources) is re-encoded to one format so the switch is seamless: 16:9 at
   the chosen maximum resolution (1920x1080 for 1080), **30 fps** (a 60 fps live stream
   goes out at 30), H.264 with the configured bitrate and keyframe interval, AAC 48 kHz
-  stereo. Re-encoding turns itself on even if the switch is off, and costs CPU.
+  stereo at 160 kbps. Re-encoding turns itself on even if the switch is off, and costs CPU.
+- **Waiting time.** With reels on, "Wait on start" must be at least 1 minute (the panel
+  and the API enforce it), so the session stays open for the live stream to appear.
 - **When the audio starts.** The switch happens when the live stream's audio stays above
   the **audio threshold** (default -50 dB) for the **sustained audio** time (default 2 s);
   brief peaks are ignored. **Maximum without audio** (default 5 min, 0 = no limit)

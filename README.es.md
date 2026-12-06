@@ -382,8 +382,10 @@ desenfocada.
 - **Formato fijo.** Con los reels activados, toda la sesión (reels, directo y respaldos) se
   recodifica a un mismo formato para que el cambio sea limpio: 16:9 a la resolución máxima
   elegida (1920×1080 para 1080), **30 fps** (un directo a 60 fps sale a 30), H.264 con el
-  bitrate y el intervalo de fotogramas clave configurados, y AAC 48 kHz estéreo. La
+  bitrate y el intervalo de fotogramas clave configurados, y AAC 48 kHz estéreo a 160 kbps. La
   recodificación se enciende sola aunque el interruptor esté apagado, y gasta CPU.
+- **Tiempo de espera.** Con reels, «Espera al iniciar» debe ser de al menos 1 minuto (el
+  panel y la API lo exigen), para que la sesión siga abierta hasta que aparezca el directo.
 - **Cuándo empieza el audio.** El cambio ocurre cuando el audio del directo se mantiene por
   encima del **umbral de audio** (por defecto −50 dB) durante el **audio sostenido** (por
   defecto 2 s); los picos breves se ignoran. **Máximo sin audio** (por defecto 5 min, 0 = sin

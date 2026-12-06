@@ -274,8 +274,12 @@ avisa de que no habrá nada que emitir. Mientras esperas, el estado dice «Reels
 las plataformas, con los reels activados **todo** sale en el mismo formato: 16:9 a la
 resolución máxima que elijas (1920×1080 si es 1080), **a 30 fotogramas por segundo** (un
 directo a 60 fps sale a 30), con el bitrate y los fotogramas clave de los ajustes, y audio
-AAC 48 kHz estéreo. Por eso **Recodificar video** se enciende solo («Obligatorio con
+AAC 48 kHz estéreo a 160 kbps. Por eso **Recodificar video** se enciende solo («Obligatorio con
 reels») y gasta CPU, como se explicó arriba.
+
+**Espera al iniciar.** Con los reels activados, «Espera al iniciar» debe ser de al menos
+1 minuto (el panel y la API lo exigen): la sesión tiene que seguir abierta hasta que
+aparezca el directo.
 
 **Cuándo se pasa al directo.** Splitstream mide el audio del directo y pasa a él cuando el
 volumen se mantiene por encima del **Umbral de audio** (−50 dB por defecto, de −90 a −10)
