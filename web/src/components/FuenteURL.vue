@@ -32,13 +32,15 @@ const recodifica = computed(() => conReels.value || Boolean(form.value?.transcod
 // audio_min_ms viaja en milisegundos; en pantalla son segundos.
 const duracionMinS = computed({
   get: () => (form.value?.audio_min_ms ?? 0) / 1000,
-  set: (v) => { form.value.audio_min_ms = Math.round(Number(v) * 1000) },
+  // Campo vacío o inválido: se conserva el valor anterior; nunca se manda 0 ms.
+  set: (v) => {
+    const n = Number(v)
+    if (v === '' || v == null || !Number.isFinite(n)) return
+    form.value.audio_min_ms = Math.min(10000, Math.max(500, Math.round(n * 1000)))
+  },
 })
 function alternarReels(on) {
-  if (on) {
-    form.value.transcode = true
-    if (!(form.value.wait_minutes >= 1)) form.value.wait_minutes = 1
-  }
+  if (on && !(form.value.wait_minutes >= 1)) form.value.wait_minutes = 1
   marcar()
 }
 
@@ -111,6 +113,8 @@ function mover(i, d) {
 async function guardar() {
   guardando.value = true
   try {
+    // El :min del campo es solo una pista del navegador: con reels se exige ≥ 1 aquí también.
+    if (form.value.reels_enabled && !(form.value.wait_minutes >= 1)) form.value.wait_minutes = 1
     const limpio = { ...form.value, sources: form.value.sources.filter((s) => s.url.trim() || s.name.trim()) }
     aplicarRespuesta(await api.guardarFuenteURL(limpio), true)
     $q.notify({ type: 'positive', message: t('fuente.guardada') })
