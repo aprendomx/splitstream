@@ -251,6 +251,59 @@ servicio corre con un `PATH` mínimo y no los encuentra, indica su ruta con
 `SPLITSTREAM_FFMPEG` y `SPLITSTREAM_YTDLP`. La tarjeta avisa si falta alguno. La imagen de
 Docker no los incluye.
 
+### Reels de espera y destinos que esperan el audio
+
+Si armas la fuente por URL antes de la hora, puedes llenar la espera con unos videos cortos
+(«reels») en lugar de dejar los canales sin imagen: se emiten en bucle desde que pulsas
+**Iniciar** hasta que el directo tiene audio, y entonces se pasa al directo.
+
+**La carpeta.** Los reels son archivos de video (`.mp4`, `.mov`, `.m4v`, `.mkv` o `.webm`)
+que dejas en la carpeta de reels, sin subcarpetas. Por defecto es `reels/` junto a la base
+de datos; se cambia con `SPLITSTREAM_REELS_DIR`. Con Homebrew es
+`$(brew --prefix)/var/splitstream/reels`; con Docker, `/data/reels`, dentro del volumen de
+datos. Se crea sola al arrancar. Suenan por orden de nombre y la carpeta se vuelve a leer
+al terminar cada vuelta, así que puedes añadir o quitar videos sin reiniciar. Un reel
+vertical se encuadra en el cuadro 16:9 sobre una copia suya desenfocada. Un archivo que
+ffmpeg no puede abrir se salta y queda un aviso en el registro.
+
+**Activarlos.** En la tarjeta **Fuente por URL**, marca **Emitir reels hasta que el
+directo tenga audio**. La tarjeta te dice la carpeta y cuántos videos tiene; si está vacía,
+avisa de que no habrá nada que emitir. Mientras esperas, el estado dice «Reels de espera».
+
+**Formato fijo y 30 fps.** Para que el paso del reel al directo no corte la conexión con
+las plataformas, con los reels activados **todo** sale en el mismo formato: 16:9 a la
+resolución máxima que elijas (1920×1080 si es 1080), **a 30 fotogramas por segundo** (un
+directo a 60 fps sale a 30), con el bitrate y los fotogramas clave de los ajustes, y audio
+AAC 48 kHz estéreo. Por eso **Recodificar video** se enciende solo («Obligatorio con
+reels») y gasta CPU, como se explicó arriba.
+
+**Cuándo se pasa al directo.** Splitstream mide el audio del directo y pasa a él cuando el
+volumen se mantiene por encima del **Umbral de audio** (−50 dB por defecto, de −90 a −10)
+durante el **Audio sostenido** (2 s por defecto, de 0,5 a 10): los golpes breves no
+cuentan. Si el directo lleva **Máximo sin audio** minutos abierto sin que suene (5 por
+defecto; 0 = sin límite), pasa al directo igual. Una vez que empezó el audio no se vuelve
+a los reels, ni aunque el directo calle.
+
+**Cuándo desactivar los reels.** Si el directo abre con una **intro con música**, esa
+música ya cuenta como audio y los reels se cortarían en cuanto el directo apareciera, sin
+llegar a verse. Para ese directo, desactiva los reels (los destinos «Al iniciar el audio»
+siguen funcionando sin ellos).
+
+**Conectar, por destino.** Al crear o editar un destino hay un selector **Conectar**:
+
+- **Desde el inicio** (el predeterminado): el destino se conecta al iniciar la sesión y
+  recibe primero los reels y luego el directo.
+- **Al iniciar el audio**: el destino espera a que el directo suene y entonces se conecta,
+  así que recibe el programa desde el principio y nunca lleva los reels. Es lo que quieres
+  para un canal donde los reels no pegan.
+
+El selector solo cuenta con la fuente por URL: con OBS y la cámara todos los destinos se
+conectan al empezar. Si activas o editas un destino a media sesión, se respeta su momento.
+
+**La grabación.** Con los reels activados, la grabación local empieza **cuando empieza el
+audio**: guarda el programa, no la espera. Sin reels sigue empezando con la sesión, como
+siempre.
+
 Cada cambio de fuente queda en el registro (`url_source_lost`, `url_source_failover`,
 `url_source_ended`…), así que llega también a tus [avisos](#13-avisos).
 

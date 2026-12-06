@@ -268,6 +268,7 @@ Todo se controla con variables de entorno:
 | `SPLITSTREAM_YOUTUBE_CHAT_BUDGET` | `6000` | Unidades de cuota diarias tras las que el chat de YouTube se pausa solo (ver [`docs/youtube-credenciales.md`](docs/youtube-credenciales.md)) |
 | `SPLITSTREAM_YOUTUBE_QUOTA` | `10000` | Cuota diaria del proyecto de Google Cloud; el límite real lo fija Google, aquí solo se declara para que el panel la enseñe junto al gasto en la barra de cuota del chat |
 | `SPLITSTREAM_RECORDINGS_DIR` | `recordings/` junto a la base | Dónde se escriben los archivos de grabación |
+| `SPLITSTREAM_REELS_DIR` | `reels/` junto a la base | Carpeta de los reels de espera de la fuente por URL (ver [Reels de espera](#reels-de-espera-de-la-fuente-por-url)) |
 | `SPLITSTREAM_FFMPEG` / `SPLITSTREAM_YTDLP` | `ffmpeg` / `yt-dlp` del `PATH` | Ejecutables que usa la fuente por URL; ponlos si el servicio no los encuentra |
 | `SPLITSTREAM_FFMPEG_ENCODER` | `libx264` | Codificador H.264 cuando la fuente por URL recodifica el video. `h264_videotoolbox` (hardware del Mac) casi no gasta CPU, pero no mantiene el bitrate con la imagen quieta |
 | `SPLITSTREAM_TLS_DOMAIN` | vacío | Con valor, TLS integrado con Let's Encrypt para ese dominio; el panel pasa a `:443` |
@@ -363,6 +364,39 @@ Lo que imponen los navegadores, y Splitstream no puede cambiar:
 - **Orientación y calidad se eligen antes de emitir.** Cambiarlas a mitad la corta.
 - **No es una webcam enchufada al servidor**, ni WebRTC/WHIP: las dos exigirían meter
   captura o transcodificación en el binario.
+
+### Reels de espera de la fuente por URL
+
+Si armas la fuente por URL antes de que empiece el directo, puede emitir unos videos cortos
+(«reels») en bucle hasta que el directo tenga audio, y entonces pasar al directo. Los videos
+van en la carpeta de reels: `SPLITSTREAM_REELS_DIR`, por defecto `reels/` junto a la base de
+datos. Con Homebrew es `$(brew --prefix)/var/splitstream/reels`; con Docker, `/data/reels`,
+dentro del volumen de datos (`splitstream-datos`). Se crea al arrancar. Se emiten los
+archivos `.mp4`, `.mov`, `.m4v`, `.mkv` o `.webm` por orden de nombre, sin subcarpetas; la
+carpeta se vuelve a leer al terminar cada vuelta, así que añadir o quitar archivos no pide
+reiniciar. Los reels verticales se encuadran en el cuadro 16:9 sobre una copia suya
+desenfocada.
+
+- **Actívalos** en la tarjeta de la fuente por URL (**Emitir reels hasta que el directo
+  tenga audio**). La tarjeta enseña la carpeta y cuántos videos hay.
+- **Formato fijo.** Con los reels activados, toda la sesión (reels, directo y respaldos) se
+  recodifica a un mismo formato para que el cambio sea limpio: 16:9 a la resolución máxima
+  elegida (1920×1080 para 1080), **30 fps** (un directo a 60 fps sale a 30), H.264 con el
+  bitrate y el intervalo de fotogramas clave configurados, y AAC 48 kHz estéreo. La
+  recodificación se enciende sola aunque el interruptor esté apagado, y gasta CPU.
+- **Cuándo empieza el audio.** El cambio ocurre cuando el audio del directo se mantiene por
+  encima del **umbral de audio** (por defecto −50 dB) durante el **audio sostenido** (por
+  defecto 2 s); los picos breves se ignoran. **Máximo sin audio** (por defecto 5 min, 0 = sin
+  límite) pasa al directo aunque no haya sonado.
+- **Cuándo desactivar los reels.** Un directo que abre con una intro con música ya cuenta
+  como audio, así que los reels se cortarían enseguida: desactiva los reels para ese
+  directo. Una vez que empezó el audio no se vuelve a los reels.
+- **Conectar, por destino.** Cada destino tiene el ajuste **Conectar**: **Desde el inicio**
+  (el predeterminado; recibe los reels y luego el directo) o **Al iniciar el audio** (se
+  conecta solo cuando empieza el audio del directo, así que nunca lleva los reels). Solo
+  vale para la fuente por URL; con OBS y la cámara todos se conectan al inicio.
+- **Grabación.** Con reels, la grabación local empieza al iniciar el audio: graba el
+  programa, no los reels.
 
 ---
 
