@@ -883,9 +883,13 @@ func TestReleaseAudioTrasFinDeSesionNoAnade(t *testing.T) {
 type publisherAtascado struct {
 	fakePublisher
 	suelta chan struct{}
+	// entro se cierra al entrar en Connect: el sink ya está atascado dentro.
+	entro     chan struct{}
+	entroOnce sync.Once
 }
 
 func (p *publisherAtascado) Connect(ctx context.Context) error {
+	p.entroOnce.Do(func() { close(p.entro) })
 	<-p.suelta
 	return p.fakePublisher.Connect(ctx)
 }
@@ -894,7 +898,7 @@ func (p *publisherAtascado) Connect(ctx context.Context) error {
 // puede congelar al motor: OnMessage y Session() siguen respondiendo.
 func TestReleaseAudioNoRetieneElMutexConUnStopLento(t *testing.T) {
 	e, _, _ := motorConPeticiones(t)
-	viejo := &publisherAtascado{suelta: make(chan struct{})}
+	viejo := &publisherAtascado{suelta: make(chan struct{}), entro: make(chan struct{})}
 	e.SetSinkProvider(func(r SinkRequest) ([]*Sink, error) {
 		if r.Phase == PhaseBeforeAudio {
 			return []*Sink{NewSink(SinkConfig{ID: 9, Name: "viejo", Pub: viejo})}, nil
@@ -906,10 +910,15 @@ func TestReleaseAudioNoRetieneElMutexConUnStopLento(t *testing.T) {
 	}
 	waitFor(t, func() bool { return len(e.Snapshot()) == 1 }, "el sink viejo en el hub")
 
+	// El sink viejo ya está dentro de Connect: el Stop de hub.Add no puede terminar hasta
+	// que se suelte.
+	select {
+	case <-viejo.entro:
+	case <-time.After(2 * time.Second):
+		t.Fatal("el sink viejo no llegó a Connect")
+	}
 	hecho := make(chan struct{})
 	go func() { e.ReleaseAudio(); close(hecho) }()
-	// Da tiempo a que ReleaseAudio llegue a hub.Add y se quede en old.Stop().
-	time.Sleep(100 * time.Millisecond)
 
 	vivo := make(chan struct{})
 	go func() {

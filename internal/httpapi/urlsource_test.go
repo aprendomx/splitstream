@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aprendomx/splitstream/internal/pull"
+	"github.com/aprendomx/splitstream/internal/relay"
 	"github.com/aprendomx/splitstream/internal/store"
 )
 
@@ -333,6 +334,45 @@ func TestURLSourceStartConReels(t *testing.T) {
 	do(t, srv, cookies, http.MethodPost, "/api/url-source/start", "")
 	if cfg = fu.started[2]; cfg.Audio != nil || cfg.Reels != nil {
 		t.Errorf("sin nada: Audio=%+v Reels=%+v", cfg.Audio, cfg.Reels)
+	}
+}
+
+func TestURLSourceStartConReelsRechazaEsperaCero(t *testing.T) {
+	srv, _, _, _, cookies := newDestServer(t)
+	fu := &fakeURLSource{}
+	srv.urlSource = fu
+	srv.urlTools = func() (bool, bool) { return true, true }
+	do(t, srv, cookies, http.MethodPut, "/api/url-source", ajustesReels)
+
+	rec := do(t, srv, cookies, http.MethodPost, "/api/url-source/start", `{"wait_minutes":0}`)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "reels de espera") {
+		t.Fatalf("start con espera 0 y reels: %d — %s", rec.Code, rec.Body.String())
+	}
+	if len(fu.started) != 0 {
+		t.Errorf("no debía arrancar: %d", len(fu.started))
+	}
+	if rec := do(t, srv, cookies, http.MethodPost, "/api/url-source/start", `{"wait_minutes":3}`); rec.Code != http.StatusOK {
+		t.Fatalf("start con espera 3: %d — %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestURLSourceRunExponeAudioPending(t *testing.T) {
+	srv, _, eng, _, cookies := newDestServer(t)
+	srv.urlSource = &fakeURLSource{}
+	get := func() bool {
+		rec := do(t, srv, cookies, http.MethodGet, "/api/url-source", "")
+		return decodeURLSource(t, rec.Body.Bytes()).Run.AudioPending
+	}
+	if get() {
+		t.Error("audio_pending sin sesión")
+	}
+	eng.setSesion(relay.LiveSession{ID: 7, StartedAt: time.Now(), AudioPending: true})
+	if !get() {
+		t.Error("audio_pending debía ser true mientras el motor lo retiene")
+	}
+	eng.setSesion(relay.LiveSession{ID: 7, StartedAt: time.Now()})
+	if get() {
+		t.Error("audio_pending debía ser false tras liberar el audio")
 	}
 }
 

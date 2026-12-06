@@ -765,6 +765,9 @@ func TestReelsHastaElAudio(t *testing.T) {
 	if st := h.sup.Status(); st.Reel == "" {
 		t.Errorf("mientras se espera el audio siguen los reels: %+v", st)
 	}
+	if !h.ev.has("url_source_live_found") || h.ev.has("url_source_on_air") {
+		t.Errorf("tras reels, antes del audio: live_found sí y on_air no; hay %v", h.ev.kinds)
+	}
 	if n := directos(h.eng.copia()); n != 0 {
 		t.Errorf("salieron %d frames del directo antes del audio", n)
 	}
@@ -776,6 +779,9 @@ func TestReelsHastaElAudio(t *testing.T) {
 	eventually(t, "frames del directo", func() bool { return directos(h.eng.copia()) > 10 })
 	if !h.ev.has("url_source_audio_start") {
 		t.Errorf("falta url_source_audio_start: %v", h.ev.kinds)
+	}
+	if !h.ev.has("url_source_on_air") {
+		t.Errorf("falta url_source_on_air al pasar al directo: %v", h.ev.kinds)
 	}
 
 	msgs := h.eng.copia()

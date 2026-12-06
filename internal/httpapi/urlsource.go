@@ -100,6 +100,9 @@ type urlSourceRunDTO struct {
 	// aún no ha empezado.
 	Reel          string `json:"reel"`
 	AwaitingAudio bool   `json:"awaiting_audio"`
+	// AudioPending: el motor retiene los destinos «al iniciar el audio» (dura toda la
+	// espera: reels, cambio de fuente antes del audio, carpeta de reels vacía).
+	AudioPending bool `json:"audio_pending"`
 }
 
 // urlSourceToolsDTO dice si el servidor tiene lo que la fuente por URL necesita.
@@ -153,6 +156,9 @@ func (s *Server) urlSourceRun() urlSourceRunDTO {
 	out.State, out.Current, out.StartedAt, out.WaitUntil, out.Switches =
 		string(st.State), st.Current, st.StartedAt, st.WaitUntil, st.Switches
 	out.Reel, out.AwaitingAudio = st.Reel, st.AwaitingAudio
+	if s.engine != nil {
+		out.AudioPending = s.engine.Session().AudioPending
+	}
 	for _, src := range st.Sources {
 		out.Sources = append(out.Sources, urlSourceStateDTO{
 			Name: src.Name, URL: src.URL, Status: string(src.Status), VideoID: src.VideoID,
@@ -275,6 +281,10 @@ func (s *Server) handleStartURLSource(w http.ResponseWriter, r *http.Request) {
 	st, err := s.db.URLSourceSettings(ctx)
 	if err != nil {
 		s.writeStoreError(w, err)
+		return
+	}
+	if st.ReelsEnabled && in.WaitMinutes != nil && *in.WaitMinutes < 1 {
+		writeError(w, http.StatusBadRequest, codeInvalidInput, "los reels de espera necesitan una espera al iniciar mayor que 0")
 		return
 	}
 	if len(st.Sources) == 0 {

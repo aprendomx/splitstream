@@ -298,8 +298,12 @@ siguen funcionando sin ellos).
 - **Desde el inicio** (el predeterminado): el destino se conecta al iniciar la sesión y
   recibe primero los reels y luego el directo.
 - **Al iniciar el audio**: el destino espera a que el directo suene y entonces se conecta,
-  así que recibe el programa desde el principio y nunca lleva los reels. Es lo que quieres
-  para un canal donde los reels no pegan.
+  así que nunca lleva los reels. Es lo que quieres para un canal donde los reels no pegan.
+  Con los reels activados recibe el programa desde el principio; **sin reels** el directo
+  ya está saliendo cuando se detecta el audio, así que el destino entra en el siguiente
+  fotograma clave y puede perderse unos segundos del arranque (la duración mínima del
+  audio, la detección y hasta un intervalo de fotograma clave). Con **Tiempo máximo sin
+  audio** en 0 y un directo que nunca llega al umbral, estos destinos no se conectan nunca.
 
 El selector solo cuenta con la fuente por URL: con OBS y la cámara todos los destinos se
 conectan al empezar. Si activas o editas un destino a media sesión, se respeta su momento.

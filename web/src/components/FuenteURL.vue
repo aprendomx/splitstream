@@ -30,22 +30,29 @@ const ALTURAS = [480, 720, 1080, 1440]
 const conReels = computed(() => Boolean(form.value?.reels_enabled))
 const recodifica = computed(() => conReels.value || Boolean(form.value?.transcode))
 // audio_min_ms viaja en milisegundos; en pantalla son segundos.
-const duracionMinS = computed({
-  get: () => (form.value?.audio_min_ms ?? 0) / 1000,
+// Se escribe en un texto local y se aplica al salir del campo o con Enter: acotar en cada
+// tecla cambiaba «0.7» a «0» a medio teclear.
+const duracionTxt = ref('')
+watch(() => form.value?.audio_min_ms, (ms) => { duracionTxt.value = String((ms ?? 0) / 1000) }, { immediate: true })
+function aplicarDuracion() {
+  const n = Number(duracionTxt.value)
   // Campo vacío o inválido: se conserva el valor anterior; nunca se manda 0 ms.
-  set: (v) => {
-    const n = Number(v)
-    if (v === '' || v == null || !Number.isFinite(n)) return
-    form.value.audio_min_ms = Math.min(10000, Math.max(500, Math.round(n * 1000)))
-  },
-})
+  if (duracionTxt.value === '' || duracionTxt.value == null || !Number.isFinite(n)) {
+    duracionTxt.value = String((form.value.audio_min_ms ?? 0) / 1000)
+    return
+  }
+  form.value.audio_min_ms = Math.min(10000, Math.max(500, Math.round(n * 1000)))
+  duracionTxt.value = String(form.value.audio_min_ms / 1000)
+  marcar()
+}
 function alternarReels(on) {
   if (on && !(form.value.wait_minutes >= 1)) form.value.wait_minutes = 1
   marcar()
 }
 
-// Los destinos «al iniciar el audio» esperan mientras haya un directo abierto sin audio.
-watch(() => Boolean(run.value?.awaiting_audio), (v) => emit('esperando-audio', v), { immediate: true })
+// Los destinos «al iniciar el audio» esperan mientras el motor los retenga (toda la espera,
+// no solo con un directo abierto).
+watch(() => Boolean(run.value?.audio_pending), (v) => emit('esperando-audio', v), { immediate: true })
 
 function aplicarRespuesta(r, conFormulario) {
   run.value = r.run
@@ -292,8 +299,9 @@ function detener() {
                      :label="t('fuente.audio_umbral')" :hint="t('fuente.audio_umbral_ayuda')" @update:model-value="marcar" />
           </div>
           <div class="col-6 col-sm-4">
-            <q-input v-model.number="duracionMinS" type="number" outlined dense min="0.5" max="10" step="0.5"
-                     :label="t('fuente.audio_duracion')" :hint="t('fuente.audio_duracion_ayuda')" @update:model-value="marcar" />
+            <q-input v-model="duracionTxt" type="number" outlined dense min="0.5" max="10" step="0.5"
+                     :label="t('fuente.audio_duracion')" :hint="t('fuente.audio_duracion_ayuda')"
+                     @blur="aplicarDuracion" @keyup.enter="aplicarDuracion" />
           </div>
           <div class="col-6 col-sm-4">
             <q-input v-model.number="form.audio_max_wait_minutes" type="number" outlined dense min="0" max="60"

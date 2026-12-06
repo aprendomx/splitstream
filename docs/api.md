@@ -639,6 +639,7 @@ Los cuerpos de petición y de respuesta, leídos de los tipos Go.
 | `sources` | []urlSourceStateDTO | no |
 | `reel` | string | no |
 | `awaiting_audio` | bool | no |
+| `audio_pending` | bool | no |
 
 ### urlSourceSettingsDTO
 

@@ -397,8 +397,11 @@ themselves.
 - **Connect, per destination.** Each destination has a **Connect** setting: **From the
   start** (the default; it gets the reels and then the live stream) or **When audio
   starts** (it connects only when the live stream's audio starts, so it never carries the
-  reels). It only applies to the URL source; OBS and the camera connect everything at the
-  start.
+  reels). With reels on it gets the programme from the start; without reels it joins at
+  the next keyframe after the audio is detected, so a few seconds of the start may be
+  lost. With **Maximum without audio** at 0 and a live stream that never reaches the
+  threshold, it never connects. It only applies to the URL source; OBS and the camera
+  connect everything at the start.
 - **Recording.** With reels on, the local recording starts when the audio starts: it
   records the programme, not the reels.
 

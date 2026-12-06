@@ -388,7 +388,13 @@ func (s *Supervisor) run(ctx context.Context, done chan struct{}) {
 		s.current = idx
 		s.state = StateLive
 		s.mu.Unlock()
-		s.deps.Events("info", "url_source_on_air", fmt.Sprintf("al aire: %s", s.label(idx)))
+		if ses.midiendo() && ses.reels != nil {
+			// Detrás de los reels: aún no sale al aire; el aviso llega al pasar al directo.
+			s.deps.Events("info", "url_source_live_found",
+				fmt.Sprintf("directo encontrado: %s; esperando el audio", s.label(idx)))
+		} else {
+			s.deps.Events("info", "url_source_on_air", fmt.Sprintf("al aire: %s", s.label(idx)))
+		}
 
 		motivo, siguiente, dioVideo := s.play(ctx, idx, res, ses)
 		if ctx.Err() != nil {

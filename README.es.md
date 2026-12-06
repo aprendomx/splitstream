@@ -395,7 +395,10 @@ desenfocada.
   directo. Una vez que empezó el audio no se vuelve a los reels.
 - **Conectar, por destino.** Cada destino tiene el ajuste **Conectar**: **Desde el inicio**
   (el predeterminado; recibe los reels y luego el directo) o **Al iniciar el audio** (se
-  conecta solo cuando empieza el audio del directo, así que nunca lleva los reels). Solo
+  conecta solo cuando empieza el audio del directo, así que nunca lleva los reels). Con
+  reels recibe el programa desde el principio; sin reels entra en el siguiente fotograma
+  clave tras detectar el audio y puede perderse unos segundos del arranque. Con **Máximo
+  sin audio** en 0 y un directo que nunca llega al umbral, no se conecta nunca. Solo
   vale para la fuente por URL; con OBS y la cámara todos se conectan al inicio.
 - **Grabación.** Con reels, la grabación local empieza al iniciar el audio: graba el
   programa, no los reels.

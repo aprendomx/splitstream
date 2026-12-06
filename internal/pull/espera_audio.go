@@ -2,6 +2,7 @@ package pull
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"sync"
 	"time"
@@ -232,6 +233,12 @@ func (s *Supervisor) alDirecto(ctx context.Context, ses *sesion, e *esperaDirect
 		return nil, true
 	}
 	ses.pararReels()
+	s.mu.Lock()
+	actual := s.current
+	s.mu.Unlock()
+	if actual >= 0 {
+		s.deps.Events("info", "url_source_on_air", fmt.Sprintf("al aire: %s", s.label(actual)))
+	}
 	guardado := e.buf.from(ts)
 	e.buf = nil
 	s.deps.Engine.ReleaseAudio()
