@@ -27,13 +27,37 @@ type EngineEvent struct {
 	Message       string
 }
 
-// SinkProvider construye los sinks de una sesión. Recibe el id de la sesión que arranca
-// porque la grabación necesita saber a qué sesión pertenece cada archivo. Se llama al
-// aceptar a un publisher, no al arrancar el proceso: cada sesión de ingesta abre su propia
-// conexión con cada destino (spec §6.5). Arrancarlos una sola vez al inicio hacía que la
-// segunda transmisión reutilizara el timebase de la primera, con lo que su sequence header
-// nunca llegaba.
-type SinkProvider func(sessionID int64) ([]*Sink, error)
+// SinkPhase dice qué destinos pide el motor al provider: todos a la vez (la sesión de
+// siempre), solo los que conectan al arrancar, o solo los que esperan al audio.
+type SinkPhase int
+
+const (
+	PhaseAll SinkPhase = iota
+	PhaseBeforeAudio
+	PhaseAtAudio
+)
+
+// SinkRequest es lo que el motor le pide al provider. Lleva el id de la sesión porque la
+// grabación necesita saber a qué sesión pertenece cada archivo; RecordAtAudio dice si la
+// grabación se difiere hasta el audio (PhaseAtAudio) o arranca con la sesión.
+type SinkRequest struct {
+	SessionID     int64
+	Phase         SinkPhase
+	RecordAtAudio bool
+}
+
+// SinkProvider construye los sinks de una sesión. Se llama al aceptar a un publisher, no
+// al arrancar el proceso: cada sesión de ingesta abre su propia conexión con cada destino
+// (spec §6.5). Arrancarlos una sola vez al inicio hacía que la segunda transmisión
+// reutilizara el timebase de la primera, con lo que su sequence header nunca llegaba.
+type SinkProvider func(SinkRequest) ([]*Sink, error)
+
+// URLSessionOpts son las opciones de una sesión por URL. Con HoldForAudio, los destinos
+// que conectan "al audio" (y la grabación, si RecordAtAudio) esperan a ReleaseAudio.
+type URLSessionOpts struct {
+	HoldForAudio  bool
+	RecordAtAudio bool
+}
 
 // ErrSessionInProgress se devuelve cuando ya hay una publicación en curso. Aceptar una
 // segunda intercalaría frames de dos codificadores en el mismo stream de salida.
@@ -77,6 +101,12 @@ type Engine struct {
 	// comprobación de sessionID y dejarían dos filas de sesión abiertas, cuando el spec §6
 	// promete un 4002 al segundo.
 	arrancando bool
+	// audioPending: la sesión espera al audio para conectar los destinos diferidos.
+	// cerrando marca que OnPublishEnd ya empezó: un ReleaseAudio tardío no debe añadir
+	// sinks a un hub que está a punto de cerrarse.
+	audioPending  bool
+	recordAtAudio bool
+	cerrando      bool
 
 	sessionWidth   int
 	sessionHeight  int
@@ -101,7 +131,7 @@ func NewEngine(cfg EngineConfig) *Engine {
 		log:      log,
 		baseCtx:  baseCtx,
 		validate: func(string, string) error { return errors.New("ingesta sin configurar") },
-		newSinks: func(int64) ([]*Sink, error) { return nil, nil },
+		newSinks: func(SinkRequest) ([]*Sink, error) { return nil, nil },
 	}
 }
 
@@ -165,7 +195,7 @@ func (e *Engine) OnPublishStart(app, streamKey string) error {
 	if err := validate(app, streamKey); err != nil {
 		return err
 	}
-	return e.startSession(SourceRTMP, app, "el publisher conectó")
+	return e.startSession(SourceRTMP, app, "el publisher conectó", URLSessionOpts{})
 }
 
 // StartLocalSession abre una sesión para la cámara del navegador (spec cámara §4). No
@@ -173,14 +203,14 @@ func (e *Engine) OnPublishStart(app, streamKey string) error {
 // clave de ingesta es cosa de RTMP. Todo lo demás es idéntico a OnPublishStart, y la
 // sesión se cierra con el mismo OnPublishEnd.
 func (e *Engine) StartLocalSession() error {
-	return e.startSession(SourceBrowser, "browser", "la cámara del navegador conectó")
+	return e.startSession(SourceBrowser, "browser", "la cámara del navegador conectó", URLSessionOpts{})
 }
 
 // StartURLSession abre una sesión para la fuente por URL (internal/pull). Como la cámara,
 // no pasa por el validador: la arranca el propio servidor por orden de alguien con sesión
 // en el panel. Se cierra con el mismo OnPublishEnd.
-func (e *Engine) StartURLSession() error {
-	return e.startSession(SourceURL, "url", "la fuente por URL empezó a emitir")
+func (e *Engine) StartURLSession(opts URLSessionOpts) error {
+	return e.startSession(SourceURL, "url", "la fuente por URL empezó a emitir", opts)
 }
 
 // startSession es lo común a las dos entradas: abre la sesión en la base, arranca los
@@ -188,7 +218,7 @@ func (e *Engine) StartURLSession() error {
 // OnPublishStart soltó el mutex para validar, y toma arrancando bajo el MISMO candado que
 // esa comprobación: entre aquí y la escritura de sessionID hay un viaje a la base con el
 // mutex suelto, y quien llegue en ese hueco tiene que ver el motor ocupado.
-func (e *Engine) startSession(source, app, mensaje string) error {
+func (e *Engine) startSession(source, app, mensaje string, opts URLSessionOpts) error {
 	e.mu.Lock()
 	if e.sessionID != 0 || e.arrancando {
 		e.mu.Unlock()
@@ -218,10 +248,18 @@ func (e *Engine) startSession(source, app, mensaje string) error {
 	e.sessionWidth, e.sessionHeight = 0, 0
 	e.sessionBytes = 0
 	e.sessionStarted = time.Now()
+	e.audioPending = opts.HoldForAudio
+	e.recordAtAudio = opts.HoldForAudio && opts.RecordAtAudio
+	e.cerrando = false
 	e.mu.Unlock()
 
-	// Los destinos se conectan al empezar la sesión, no al arrancar el proceso.
-	sinks, err := provider(id)
+	// Los destinos se conectan al empezar la sesión, no al arrancar el proceso. Con espera
+	// de audio solo los que conectan al arrancar; el resto, en ReleaseAudio.
+	fase := PhaseAll
+	if opts.HoldForAudio {
+		fase = PhaseBeforeAudio
+	}
+	sinks, err := provider(SinkRequest{SessionID: id, Phase: fase, RecordAtAudio: opts.HoldForAudio && opts.RecordAtAudio})
 	if err != nil {
 		// Un fallo construyendo destinos no debe rechazar al publisher: es preferible
 		// ingestar sin retransmitir que cortarle la transmisión al usuario.
@@ -234,6 +272,47 @@ func (e *Engine) startSession(source, app, mensaje string) error {
 	e.logEvent(ctx, &id, nil, "info", "publisher_connected", mensaje)
 	e.log.Info("sesión iniciada", "sesion_id", id, "app", app, "origen", source)
 	return nil
+}
+
+// ReleaseAudio conecta los destinos que esperaban al audio del directo. Es idempotente:
+// sin sesión, o si la sesión no espera audio (o ya lo liberó), no hace nada.
+//
+// Los sinks se construyen con el mutex suelto porque el provider habla con la base. Al
+// volver se comprueba que sigue siendo la MISMA sesión y que no está cerrándose: si
+// terminó mientras se construían, se descartan sin añadir nada.
+func (e *Engine) ReleaseAudio() {
+	e.mu.Lock()
+	if e.sessionID == 0 || !e.audioPending || e.cerrando {
+		e.mu.Unlock()
+		return
+	}
+	id := e.sessionID
+	e.audioPending = false
+	req := SinkRequest{SessionID: id, Phase: PhaseAtAudio, RecordAtAudio: e.recordAtAudio}
+	provider := e.newSinks
+	e.mu.Unlock()
+
+	sinks, err := provider(req)
+	if err != nil {
+		e.log.Error("no se pudieron construir los destinos diferidos", "err", err)
+	}
+
+	e.mu.Lock()
+	if e.sessionID != id || e.cerrando {
+		e.mu.Unlock()
+		for _, s := range sinks {
+			s.Stop()
+		}
+		return
+	}
+	// Bajo el mutex: OnPublishEnd marca cerrando con él antes de cerrar el hub, así que
+	// ningún sink entra a un hub ya cerrado. AddSink no bloquea.
+	for _, s := range sinks {
+		e.AddSink(s)
+	}
+	e.mu.Unlock()
+
+	e.logEvent(context.Background(), &id, nil, "info", "audio_release", "llegó el audio: se conectan los destinos diferidos")
 }
 
 // AddSink añade un destino a la sesión en curso y lo ARRANCA.
@@ -304,6 +383,10 @@ type LiveSession struct {
 	// Source es SourceRTMP, SourceBrowser o SourceURL: el panel enseña de dónde viene lo
 	// que está en el aire y deshabilita las otras entradas.
 	Source string
+	// AudioPending: la sesión espera al audio para conectar los destinos diferidos.
+	AudioPending bool
+	// RecordAtAudio: la grabación también se difiere hasta el audio.
+	RecordAtAudio bool
 }
 
 // Session devuelve lo que se sabe de la sesión en curso, sin esperar a que termine.
@@ -327,6 +410,9 @@ func (e *Engine) Session() LiveSession {
 		Width:     e.sessionWidth,
 		Height:    e.sessionHeight,
 		Source:    e.sessionSource,
+
+		AudioPending:  e.audioPending,
+		RecordAtAudio: e.recordAtAudio,
 	}
 	if elapsed := time.Since(e.sessionStarted); elapsed > 0 {
 		out.BitrateBPS = int(float64(e.sessionBytes*8) / elapsed.Seconds())
@@ -347,6 +433,10 @@ func (e *Engine) OnPublishEnd() {
 	width, height := e.sessionWidth, e.sessionHeight
 	bytes := e.sessionBytes
 	started := e.sessionStarted
+	if id != 0 {
+		e.cerrando = true
+		e.audioPending = false
+	}
 	e.mu.Unlock()
 
 	if id == 0 {
@@ -371,6 +461,7 @@ func (e *Engine) OnPublishEnd() {
 	e.mu.Lock()
 	e.sessionID = 0
 	e.sessionSource = ""
+	e.audioPending, e.recordAtAudio, e.cerrando = false, false, false
 	e.mu.Unlock()
 
 	e.log.Info("sesión terminada", "sesion_id", id)

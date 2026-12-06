@@ -76,7 +76,8 @@ func TestURLSourceFailoverEndToEnd(t *testing.T) {
 	hub := relay.NewHub(nil)
 	defer hub.Close()
 	engine := relay.NewEngine(relay.EngineConfig{Hub: hub, Store: adapter{db}})
-	engine.SetSinkProvider(func(sessionID int64) ([]*relay.Sink, error) {
+	engine.SetSinkProvider(func(req relay.SinkRequest) ([]*relay.Sink, error) {
+		sessionID := req.SessionID
 		rec, err := factory.BuildRecorder(ctx, sessionID)
 		if err != nil || rec == nil {
 			t.Errorf("BuildRecorder: %v", err)
@@ -198,7 +199,8 @@ func TestURLSourceTranscodeEndToEnd(t *testing.T) {
 	hub := relay.NewHub(nil)
 	defer hub.Close()
 	engine := relay.NewEngine(relay.EngineConfig{Hub: hub, Store: adapter{db}})
-	engine.SetSinkProvider(func(sessionID int64) ([]*relay.Sink, error) {
+	engine.SetSinkProvider(func(req relay.SinkRequest) ([]*relay.Sink, error) {
+		sessionID := req.SessionID
 		rec, err := factory.BuildRecorder(ctx, sessionID)
 		if err != nil || rec == nil {
 			t.Errorf("BuildRecorder: %v", err)
@@ -396,7 +398,8 @@ func TestURLSourceStallEndToEnd(t *testing.T) {
 	hub := relay.NewHub(nil)
 	defer hub.Close()
 	engine := relay.NewEngine(relay.EngineConfig{Hub: hub, Store: adapter{db}})
-	engine.SetSinkProvider(func(sessionID int64) ([]*relay.Sink, error) {
+	engine.SetSinkProvider(func(req relay.SinkRequest) ([]*relay.Sink, error) {
+		sessionID := req.SessionID
 		rec, err := factory.BuildRecorder(ctx, sessionID)
 		if err != nil || rec == nil {
 			return nil, err

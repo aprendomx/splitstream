@@ -146,7 +146,9 @@ type fakeEngine struct {
 	retroces int
 }
 
-func (e *fakeEngine) StartURLSession() error {
+func (e *fakeEngine) ReleaseAudio() {}
+
+func (e *fakeEngine) StartURLSession(relay.URLSessionOpts) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.busy {

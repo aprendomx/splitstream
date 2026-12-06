@@ -65,7 +65,8 @@ const (
 
 // Engine es lo que el supervisor necesita del motor de retransmisión.
 type Engine interface {
-	StartURLSession() error
+	StartURLSession(relay.URLSessionOpts) error
+	ReleaseAudio()
 	OnMessage(msg *relay.Message)
 	OnPublishEnd()
 }
@@ -281,7 +282,7 @@ func (s *Supervisor) run(ctx context.Context, done chan struct{}) {
 
 	// 2. Abrir la sesión en el motor. A partir de aquí la ingesta RTMP y la cámara quedan
 	// rechazadas con «ya hay una emisión en curso».
-	if err := s.deps.Engine.StartURLSession(); err != nil {
+	if err := s.deps.Engine.StartURLSession(relay.URLSessionOpts{}); err != nil {
 		if errors.Is(err, relay.ErrSessionInProgress) {
 			s.deps.Events("error", "url_source_busy", "la fuente por URL no pudo empezar: ya hay una emisión en curso")
 		} else {

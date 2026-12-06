@@ -399,12 +399,26 @@ func run(ctx context.Context, out io.Writer) error {
 	// Los destinos y, si está encendida, la grabación: un sink más de la misma sesión.
 	// Un fallo construyendo la grabación no puede impedir la sesión: se registra y se
 	// sigue sin grabar.
-	engine.SetSinkProvider(func(sessionID int64) ([]*relay.Sink, error) {
-		sinks, err := factory.BuildEnabled(ctx)
+	engine.SetSinkProvider(func(req relay.SinkRequest) ([]*relay.Sink, error) {
+		var keep func(store.Destination) bool
+		switch req.Phase {
+		case relay.PhaseBeforeAudio:
+			keep = func(d store.Destination) bool { return d.ConnectOn == store.ConnectOnStart }
+		case relay.PhaseAtAudio:
+			keep = func(d store.Destination) bool { return d.ConnectOn == store.ConnectOnAudio }
+		}
+		sinks, err := factory.BuildEnabledWhere(ctx, keep)
 		if err != nil {
 			return nil, err
 		}
-		rec, err := factory.BuildRecorder(ctx, sessionID)
+		// La grabación va en PhaseAll, en BeforeAudio si no se difiere, y en AtAudio si sí.
+		grabar := req.Phase == relay.PhaseAll ||
+			(req.Phase == relay.PhaseBeforeAudio && !req.RecordAtAudio) ||
+			(req.Phase == relay.PhaseAtAudio && req.RecordAtAudio)
+		if !grabar {
+			return sinks, nil
+		}
+		rec, err := factory.BuildRecorder(ctx, req.SessionID)
 		if err != nil {
 			logger.Error("no se pudo construir la grabación", "err", err)
 			return sinks, nil

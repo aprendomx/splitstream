@@ -604,3 +604,31 @@ func TestBuildRecorderContinuesSegmentNumbering(t *testing.T) {
 		t.Errorf("archivo = %q, quería que terminara en -03.flv", nueva.Path)
 	}
 }
+
+func TestBuildEnabledWhere(t *testing.T) {
+	db, c, f := setup(t)
+
+	crear(t, db, c, "uno", true)
+	crear(t, db, c, "dos", false)
+	tres := crear(t, db, c, "tres", true)
+	cuatro := crear(t, db, c, "cuatro", false)
+	audio := store.ConnectOnAudio
+	for _, id := range []int64{tres.ID, cuatro.ID} {
+		if _, err := db.UpdateDestination(context.Background(), c, id, store.DestinationPatch{ConnectOn: &audio}); err != nil {
+			t.Fatalf("UpdateDestination: %v", err)
+		}
+	}
+
+	got, err := f.BuildEnabledWhere(context.Background(), func(d store.Destination) bool {
+		return d.ConnectOn == store.ConnectOnAudio
+	})
+	if err != nil {
+		t.Fatalf("BuildEnabledWhere: %v", err)
+	}
+	for _, s := range got {
+		defer s.Stop()
+	}
+	if len(got) != 1 || got[0].ID() != tres.ID {
+		t.Fatalf("sinks = %d, quería solo el habilitado con audio", len(got))
+	}
+}
