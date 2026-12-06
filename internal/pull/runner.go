@@ -34,6 +34,10 @@ type OpenSpec struct {
 	// ReelSilent indica que el archivo del reel no trae audio: se genera silencio para
 	// que el audio no se corte.
 	ReelSilent bool
+	// OnAudioLevel, si no es nil, mide el nivel RMS del audio con una segunda salida de
+	// ffmpeg (a null) y llama a esta función con cada medición, desde la goroutine que
+	// lee el stderr. nil = sin medición.
+	OnAudioLevel func(AudioLevel)
 }
 
 // Encode es la recodificación del video.
@@ -126,6 +130,9 @@ func (f FFmpeg) Open(ctx context.Context, spec OpenSpec) (io.ReadCloser, func() 
 	}
 	stderr := &tailBuffer{max: 2048}
 	cmd.Stderr = stderr
+	if spec.OnAudioLevel != nil {
+		cmd.Stderr = &levelParser{on: spec.OnAudioLevel, tail: stderr}
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, nil, fmt.Errorf("no se pudo arrancar ffmpeg: %w", err)
 	}
@@ -154,6 +161,22 @@ func (f FFmpeg) wait(ctx context.Context, cmd *exec.Cmd, stderr *tailBuffer) err
 
 // args arma la línea de órdenes de ffmpeg. Está aparte para poder probarla.
 func (f FFmpeg) args(spec OpenSpec) []string {
+	args := f.mainArgs(spec)
+	if spec.OnAudioLevel == nil {
+		return args
+	}
+	// ametadata=print sin file= escribe en el log a nivel info, y -nostats evita que el
+	// progreso de ffmpeg se mezcle con él.
+	args = append([]string{"-hide_banner", "-nostdin", "-nostats", "-loglevel", "info"}, args[4:]...)
+	audio := "0:a:0"
+	if spec.ReelSilent || (!spec.Reel && spec.Audio != "") {
+		audio = "1:a:0"
+	}
+	return append(args, audioLevelOutput(audio)...)
+}
+
+// mainArgs arma la salida principal (FLV a stdout) sin medición.
+func (f FFmpeg) mainArgs(spec OpenSpec) []string {
 	args := []string{"-hide_banner", "-nostdin", "-loglevel", "error"}
 	if spec.Reel {
 		return f.reelArgs(spec, args)
