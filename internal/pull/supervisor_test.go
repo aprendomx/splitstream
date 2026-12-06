@@ -56,10 +56,17 @@ type fakeRunner struct {
 	mu    sync.Mutex
 	modes map[string]string
 	opens map[string]int
+	specs map[string]OpenSpec // el último OpenSpec recibido, por "media:"+ruta (solo reels)
 }
 
 func newFakeRunner() *fakeRunner {
-	return &fakeRunner{modes: map[string]string{}, opens: map[string]int{}}
+	return &fakeRunner{modes: map[string]string{}, opens: map[string]int{}, specs: map[string]OpenSpec{}}
+}
+
+func (f *fakeRunner) lastSpec(media string) OpenSpec {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.specs["media:"+media]
 }
 
 func (f *fakeRunner) setMode(url, mode string) {
@@ -76,9 +83,13 @@ func (f *fakeRunner) openCount(url string) int {
 
 func (f *fakeRunner) Open(ctx context.Context, spec OpenSpec) (io.ReadCloser, func() error, error) {
 	media := spec.Media
+	if spec.Reel { // las rutas de reel se registran con el mismo prefijo que setMode
+		media = "media:" + media
+	}
 	f.mu.Lock()
 	mode := f.modes[media]
 	f.opens[media]++
+	f.specs[media] = spec
 	f.mu.Unlock()
 	if mode == "" {
 		mode = "ok"
