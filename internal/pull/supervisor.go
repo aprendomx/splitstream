@@ -55,7 +55,9 @@ type Config struct {
 	// directo tiene audio (espera_audio.go).
 	Reels *ReelsConfig
 	// Audio, si no es nil, mide el audio del directo: los destinos que conectan «al
-	// iniciar el audio» esperan a que empiece. nil = no se mide.
+	// iniciar el audio» esperan a que empiece. nil = no se mide. Quien llama pasa los
+	// valores guardados tal cual (MaxWait 0 = sin límite); con Reels y Audio nil se usan
+	// DefaultAudioThresholdDB y DefaultAudioMin.
 	Audio *AudioWait
 }
 
@@ -210,6 +212,16 @@ func (c Config) normalize() Config {
 			enc = *c.Encode
 		}
 		enc.Fixed = true
+		if enc.Kbps <= 0 {
+			h := enc.MaxHeight
+			if h <= 0 {
+				h = c.MaxHeight
+			}
+			enc.Kbps = autoKbps(h)
+		}
+		if enc.KeyframeSeconds <= 0 {
+			enc.KeyframeSeconds = defaultKeyframeSeconds
+		}
 		c.Encode = &enc
 		if c.Audio == nil {
 			c.Audio = &AudioWait{ThresholdDB: DefaultAudioThresholdDB, Min: DefaultAudioMin}
@@ -352,7 +364,11 @@ func (s *Supervisor) run(ctx context.Context, done chan struct{}) {
 	// 3. Abrir la sesión en el motor, si no se abrió ya para los reels. A partir de aquí
 	// la ingesta RTMP y la cámara quedan rechazadas con «ya hay una emisión en curso».
 	if !abierta {
-		if !s.abrirSesion(relay.URLSessionOpts{HoldForAudio: s.cfg.Audio != nil}) {
+		opts := relay.URLSessionOpts{HoldForAudio: s.cfg.Audio != nil}
+		if s.cfg.Reels != nil { // reels activados con la carpeta vacía: graba igual desde el audio
+			opts.RecordAtAudio = s.cfg.Audio.RecordAtAudio
+		}
+		if !s.abrirSesion(opts) {
 			return
 		}
 		defer s.deps.Engine.OnPublishEnd()
@@ -363,7 +379,11 @@ func (s *Supervisor) run(ctx context.Context, done chan struct{}) {
 	// sin dar un frame, y sin esta cuenta se reabriría para siempre.
 	var sinVideo time.Time
 	for {
-		s.pin(idx, res)
+		// Antes del audio no se fija la emisión: un canal por /live que se cae en silencio
+		// puede volver como otra emisión, y es la que hay que esperar. Se fija al pasar.
+		if !ses.midiendo() {
+			s.pin(idx, res)
+		}
 		s.mu.Lock()
 		s.current = idx
 		s.state = StateLive
@@ -408,7 +428,8 @@ func (s *Supervisor) run(ctx context.Context, done chan struct{}) {
 				s.deps.Events("info", "url_source_stopped", "fuente por URL detenida")
 				return
 			}
-			if s.allEnded() {
+			// Antes del audio, como en la espera inicial: solo el plazo termina la sesión.
+			if !ses.midiendo() && s.allEnded() {
 				s.deps.Events("info", "url_source_ended", "ninguna fuente sigue en vivo: fin de la sesión")
 				return
 			}
@@ -614,6 +635,7 @@ func (s *Supervisor) play(ctx context.Context, idx int, res Resolved, ses *sesio
 	// pasar cambia al directo; tras él no se mide más.
 	pasar := func(ts uint32) (*candidate, bool) {
 		avisoNiveles, maxEspera = nil, nil
+		s.pin(idx, res)
 		c, ok := s.alDirecto(ctx, ses, esp, ts, preempt)
 		esp = nil
 		return c, ok

@@ -33,7 +33,26 @@ type AudioWait struct {
 const (
 	DefaultAudioThresholdDB = -50
 	DefaultAudioMin         = 2 * time.Second
+	// defaultKeyframeSeconds es la distancia entre keyframes del formato fijo si no se dice.
+	defaultKeyframeSeconds = 2
 )
+
+// autoKbps es el bitrate de vídeo por defecto según la altura de salida, el mismo criterio
+// que store.AutoVideoKbps (0 = 1080).
+func autoKbps(h int) int {
+	switch {
+	case h <= 0:
+		return 6800
+	case h <= 480:
+		return 2500
+	case h <= 720:
+		return 4500
+	case h <= 1080:
+		return 6800
+	default:
+		return 13000
+	}
+}
 
 // colaSegura es la capacidad de la cola entre el lector de ffmpeg y el bucle de play: unos
 // 3 s de media, que absorben las ráfagas de un HLS sin dejar crecer la memoria si la
@@ -208,21 +227,21 @@ func (s *Supervisor) alDirecto(ctx context.Context, ses *sesion, e *esperaDirect
 	e.niveles.cerrar()
 	ses.audioHecho = true
 	s.setAwaiting(false)
-	var guardado []*relay.Message
-	if e.buf != nil {
-		ses.pararReels()
-		guardado = e.buf.from(ts)
-		e.buf = nil
+	if e.buf == nil { // sin reels el directo ya está saliendo
+		s.deps.Engine.ReleaseAudio()
+		return nil, true
 	}
+	ses.pararReels()
+	guardado := e.buf.from(ts)
+	e.buf = nil
 	s.deps.Engine.ReleaseAudio()
 	return s.emitirGuardado(ctx, ses, guardado, preempt)
 }
 
 // emitirGuardado saca lo guardado del directo como un segmento nuevo de la línea de tiempo.
+// Se llama al soltar los reels: el segmento se abre aunque no haya nada guardado, porque lo
+// que llegue después ya es del directo.
 func (s *Supervisor) emitirGuardado(ctx context.Context, ses *sesion, guardado []*relay.Message, preempt <-chan candidate) (*candidate, bool) {
-	if len(guardado) == 0 {
-		return nil, true
-	}
 	ses.out.segmento()
 	alinearCabeceras(guardado)
 	for _, m := range guardado {

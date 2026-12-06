@@ -959,6 +959,49 @@ func TestDirectoCaeAntesDelAudio(t *testing.T) {
 			t.Errorf("terminó %s después de la caída; quería EndGrace (600 ms)", d)
 		}
 	})
+	// Un canal resuelto por /live que se cae antes del audio vuelve como otra emisión (otro
+	// VideoID), o la da por terminada un rato: antes del audio nada de eso cierra la sesión
+	// ni impide volver a ella.
+	for _, caso := range []struct {
+		nombre     string
+		entreTanto LiveStatus
+	}{
+		{"vuelve con otro VideoID", StatusOffline},
+		{"terminada un rato y vuelve con otro VideoID", StatusEnded},
+	} {
+		t.Run(caso.nombre, func(t *testing.T) {
+			h := newHarness()
+			h.res.set("a", StatusLive, "va")
+			h.run.setLive("a", planDirecto{suenaDesde: -1, cortaEn: 40})
+			cfg := testConfig("a")
+			cfg.StallTimeout = time.Second
+			cfg.WaitLive = time.Minute
+			cfg.EndGrace = 2 * time.Second
+			conReels(t, h, &cfg)
+			if err := h.sup.Start(context.Background(), cfg); err != nil {
+				t.Fatal(err)
+			}
+			defer h.sup.Stop()
+			eventually(t, "abrir el directo", func() bool { return h.run.openCount("a") >= 1 })
+			h.res.set("a", caso.entreTanto, "va")
+			eventually(t, "perder el directo", func() bool { return h.ev.has("url_source_lost") })
+			time.Sleep(200 * time.Millisecond) // varias consultas con la fuente así
+			if !h.sup.Running() || h.sup.Status().State != StateReels {
+				t.Fatalf("antes del audio la sesión sigue con los reels: %+v, eventos %v", h.sup.Status(), h.ev.kinds)
+			}
+			h.run.setLive("a", planDirecto{suenaDesde: 0})
+			h.res.set("a", StatusLive, "otro")
+			eventually(t, "pasar al directo nuevo", func() bool {
+				return h.eng.released() == 1 && h.sup.Status().State == StateLive
+			})
+			if h.ev.has("url_source_ended") {
+				t.Errorf("la sesión no debía terminar: %v", h.ev.kinds)
+			}
+			if st := h.sup.Status(); !st.Sources[0].Pinned || st.Sources[0].VideoID != "otro" {
+				t.Errorf("tras el audio se fija la emisión que sonó: %+v", st.Sources[0])
+			}
+		})
+	}
 	t.Run("WaitLive más tardío manda", func(t *testing.T) {
 		h := newHarness()
 		h.res.set("a", StatusLive, "va")
@@ -1005,7 +1048,8 @@ func TestPrerollNoDisparaCongelamiento(t *testing.T) {
 	if h.ev.has("url_source_lost") || h.run.openCount("a") != 1 {
 		t.Errorf("el preroll disparó el congelamiento: eventos %v, aperturas %d", h.ev.kinds, h.run.openCount("a"))
 	}
-	if b := h.run.maxBloqueo(); b > 150*time.Millisecond {
+	// Sin la cola dimensionada la fuente se bloquea ~0,7 s; el margen cubre una CI lenta.
+	if b := h.run.maxBloqueo(); b > cfg.StallTimeout {
 		t.Errorf("la fuente quedó bloqueada %s mientras salía lo guardado", b)
 	}
 }
@@ -1040,5 +1084,39 @@ func TestStopDuranteLosReels(t *testing.T) {
 	}
 	if st := h.sup.Status(); st.State != StateIdle || st.Reel != "" || st.AwaitingAudio {
 		t.Errorf("tras Stop: %+v", st)
+	}
+}
+
+func TestNormalizeConReelsCompletaElFormatoFijo(t *testing.T) {
+	c := Config{MaxHeight: 720, Reels: &ReelsConfig{Dir: "x"}}.normalize()
+	if e := c.Encode; e == nil || !e.Fixed || e.Kbps != 4500 || e.KeyframeSeconds != 2 {
+		t.Errorf("Encode = %+v; quería Fixed, 4500 kbps y keyframe de 2 s", c.Encode)
+	}
+	if a := c.Audio; a == nil || a.ThresholdDB != DefaultAudioThresholdDB || a.Min != DefaultAudioMin || a.MaxWait != 0 {
+		t.Errorf("Audio = %+v; quería los valores por defecto y MaxWait sin tocar", c.Audio)
+	}
+	c = Config{Reels: &ReelsConfig{Dir: "x"}, Encode: &Encode{Kbps: 3000, KeyframeSeconds: 4}}.normalize()
+	if e := c.Encode; e.Kbps != 3000 || e.KeyframeSeconds != 4 || !e.Fixed {
+		t.Errorf("Encode = %+v; los valores dados se respetan", e)
+	}
+}
+
+func TestReelsCarpetaVaciaGrabaDesdeElAudio(t *testing.T) {
+	h := newHarness()
+	h.res.set("a", StatusLive, "va")
+	h.run.setLive("a", planDirecto{suenaDesde: 0})
+	cfg := testConfig("a")
+	cfg.StallTimeout = time.Second
+	cfg.Reels = &ReelsConfig{Dir: t.TempDir()}
+	cfg.Audio = &AudioWait{ThresholdDB: -50, Min: 300 * time.Millisecond, RecordAtAudio: true}
+	if err := h.sup.Start(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	defer h.sup.Stop()
+	eventually(t, "detectar el audio", func() bool { return h.eng.released() == 1 })
+	h.eng.mu.Lock()
+	defer h.eng.mu.Unlock()
+	if len(h.eng.opts) != 1 || h.eng.opts[0] != (relay.URLSessionOpts{HoldForAudio: true, RecordAtAudio: true}) {
+		t.Errorf("StartURLSession = %+v; con reels activados la grabación espera al audio", h.eng.opts)
 	}
 }
