@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -50,6 +51,12 @@ type Config struct {
 	MaxHeight int
 	// Encode, si no es nil, recodifica el video en vez de copiarlo (runner.go).
 	Encode *Encode
+	// Reels, si no es nil, emite los reels de la carpeta desde el inicio hasta que el
+	// directo tiene audio (espera_audio.go).
+	Reels *ReelsConfig
+	// Audio, si no es nil, mide el audio del directo: los destinos que conectan «al
+	// iniciar el audio» esperan a que empiece. nil = no se mide.
+	Audio *AudioWait
 }
 
 // Valores por defecto. Están pensados para un directo de YouTube por HLS, cuyos
@@ -82,6 +89,9 @@ type Deps struct {
 	Runner   Runner
 	Events   EventFunc
 	Logger   *slog.Logger
+	// HasAudio dice si un reel trae pista de audio (en producción FFmpeg.HasAudio). nil =
+	// siempre.
+	HasAudio func(path string) bool
 	// now existe para los tests.
 	now func() time.Time
 }
@@ -92,6 +102,7 @@ type State string
 const (
 	StateIdle      State = "idle"      // parado
 	StateWaiting   State = "waiting"   // armado, esperando a que alguna fuente esté en vivo
+	StateReels     State = "reels"     // emitiendo reels; ninguna fuente abierta
 	StateLive      State = "live"      // emitiendo
 	StateSwitching State = "switching" // la fuente al aire falló; buscando otra
 	StateStopping  State = "stopping"  // cerrando
@@ -118,6 +129,10 @@ type Status struct {
 	WaitUntil *time.Time    `json:"wait_until,omitempty"`
 	Switches  int           `json:"switches"`
 	Sources   []SourceState `json:"sources"`
+	// Reel es el nombre del reel en curso, si suenan.
+	Reel string `json:"reel,omitempty"`
+	// AwaitingAudio: hay un directo abierto y su audio aún no ha empezado.
+	AwaitingAudio bool `json:"awaiting_audio"`
 }
 
 // minPollInterval acota la frecuencia de consulta: cada consulta es un yt-dlp por
@@ -152,6 +167,9 @@ type Supervisor struct {
 	sources  []SourceState
 	cooling  []time.Time
 	resolved []Resolved
+	reelsOn  bool   // el reproductor de reels está en marcha
+	reel     string // reel en curso
+	awaiting bool   // directo abierto esperando el audio
 }
 
 // New construye el supervisor.
@@ -184,6 +202,18 @@ func (c Config) normalize() Config {
 	}
 	if len(c.Sources) > maxSources {
 		c.Sources = c.Sources[:maxSources]
+	}
+	if c.Reels != nil {
+		// Reels y directo salen por la misma conexión: formato fijo siempre.
+		enc := Encode{}
+		if c.Encode != nil {
+			enc = *c.Encode
+		}
+		enc.Fixed = true
+		c.Encode = &enc
+		if c.Audio == nil {
+			c.Audio = &AudioWait{ThresholdDB: DefaultAudioThresholdDB, Min: DefaultAudioMin}
+		}
 	}
 	return c
 }
@@ -253,7 +283,10 @@ func (s *Supervisor) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := Status{State: s.state, Current: s.current, Switches: s.switches,
-		StartedAt: s.started, WaitUntil: s.waitTill}
+		StartedAt: s.started, WaitUntil: s.waitTill, Reel: s.reel, AwaitingAudio: s.awaiting}
+	if s.reelsOn && s.current < 0 && (s.state == StateWaiting || s.state == StateSwitching) {
+		st.State = StateReels
+	}
 	st.Sources = make([]SourceState, len(s.sources))
 	copy(st.Sources, s.sources)
 	for i := range st.Sources {
@@ -270,35 +303,61 @@ func (s *Supervisor) run(ctx context.Context, done chan struct{}) {
 		s.state = StateIdle
 		s.current = -1
 		s.waitTill = nil
+		s.reelsOn, s.reel, s.awaiting = false, "", false
 		s.mu.Unlock()
 		close(done)
 	}()
 
-	// 1. Esperar a la primera fuente en vivo.
-	idx, res, ok := s.waitFirst(ctx)
+	ses := &sesion{out: newSalida(s.deps.Engine, s.deps.now), audio: s.cfg.Audio}
+	if ses.audio != nil {
+		kf := time.Duration(0)
+		if s.cfg.Encode != nil {
+			kf = time.Duration(s.cfg.Encode.KeyframeSeconds) * time.Second
+		}
+		ses.keep = bufferKeep(kf, ses.audio.Min)
+	}
+	plazo := s.deps.now().Add(s.cfg.WaitLive)
+
+	// 1. Con reels, la sesión se abre ya y los reels salen mientras se espera el directo;
+	// los destinos que esperan el audio (y la grabación, si se pide) se retienen.
+	abierta := false
+	if s.cfg.Reels != nil {
+		lista, err := ListReels(s.cfg.Reels.Dir)
+		switch {
+		case err != nil:
+			s.deps.Events("warn", "url_source_reel_error", fmt.Sprintf("no se pudo leer la carpeta de reels: %v", err))
+		case len(lista) == 0:
+			s.deps.Events("warn", "url_source_reel_error", "la carpeta de reels está vacía: se espera el directo sin reels")
+		default:
+			if !s.abrirSesion(relay.URLSessionOpts{HoldForAudio: true, RecordAtAudio: s.cfg.Audio.RecordAtAudio}) {
+				return
+			}
+			abierta = true
+			defer s.deps.Engine.OnPublishEnd()
+			s.arrancarReels(ctx, ses)
+			// Va después del OnPublishEnd, así que corre antes: nada sale tras cerrar.
+			defer ses.pararReels()
+		}
+	}
+
+	// 2. Esperar a la primera fuente en vivo.
+	idx, res, ok := s.waitFirst(ctx, plazo, abierta)
 	if !ok {
 		return
 	}
-
-	// 2. Abrir la sesión en el motor. A partir de aquí la ingesta RTMP y la cámara quedan
-	// rechazadas con «ya hay una emisión en curso».
-	if err := s.deps.Engine.StartURLSession(relay.URLSessionOpts{}); err != nil {
-		if errors.Is(err, relay.ErrSessionInProgress) {
-			s.deps.Events("error", "url_source_busy", "la fuente por URL no pudo empezar: ya hay una emisión en curso")
-		} else {
-			s.deps.Events("error", "url_source_failed", "la fuente por URL no pudo abrir la sesión: "+err.Error())
-		}
-		return
-	}
-	defer s.deps.Engine.OnPublishEnd()
-	now := s.deps.now()
 	s.mu.Lock()
-	s.started = &now
 	s.waitTill = nil
 	s.mu.Unlock()
 
-	tl := &timeline{}
-	pc := newPacer(s.deps.now)
+	// 3. Abrir la sesión en el motor, si no se abrió ya para los reels. A partir de aquí
+	// la ingesta RTMP y la cámara quedan rechazadas con «ya hay una emisión en curso».
+	if !abierta {
+		if !s.abrirSesion(relay.URLSessionOpts{HoldForAudio: s.cfg.Audio != nil}) {
+			return
+		}
+		defer s.deps.Engine.OnPublishEnd()
+	}
+
 	// sinVideo es desde cuándo no sale video hacia los destinos. Se mide a lo largo de
 	// los cambios, no por intento: un HLS directo que ya terminó se deja abrir y cierra
 	// sin dar un frame, y sin esta cuenta se reabriría para siempre.
@@ -311,7 +370,7 @@ func (s *Supervisor) run(ctx context.Context, done chan struct{}) {
 		s.mu.Unlock()
 		s.deps.Events("info", "url_source_on_air", fmt.Sprintf("al aire: %s", s.label(idx)))
 
-		motivo, siguiente, dioVideo := s.play(ctx, idx, res, tl, pc)
+		motivo, siguiente, dioVideo := s.play(ctx, idx, res, ses)
 		if ctx.Err() != nil {
 			s.deps.Events("info", "url_source_stopped", "fuente por URL detenida")
 			return
@@ -333,10 +392,13 @@ func (s *Supervisor) run(ctx context.Context, done chan struct{}) {
 		s.mu.Unlock()
 		s.deps.Events("warn", "url_source_lost", fmt.Sprintf("%s: %s", s.label(idx), motivo))
 
-		// 3. Buscar la siguiente. La sesión sigue abierta mientras tanto.
+		// 4. Buscar la siguiente. La sesión sigue abierta mientras tanto.
 		found := false
 		for !found {
-			if s.deps.now().Sub(sinVideo) >= s.cfg.EndGrace {
+			ses.revisarReels()
+			// Con los reels sonando (el audio aún no empezó), un directo que se cae no
+			// adelanta el fin: se espera hasta el más tardío de WaitLive y caída+EndGrace.
+			if s.deps.now().Sub(sinVideo) >= s.cfg.EndGrace && (ses.reels == nil || !s.deps.now().Before(plazo)) {
 				s.deps.Events("info", "url_source_ended",
 					fmt.Sprintf("sin video desde hace %s: fin de la sesión", s.cfg.EndGrace))
 				return
@@ -368,9 +430,27 @@ func (s *Supervisor) run(ctx context.Context, done chan struct{}) {
 	}
 }
 
-// waitFirst consulta las fuentes hasta que una esté en vivo o venza la espera.
-func (s *Supervisor) waitFirst(ctx context.Context) (int, Resolved, bool) {
-	deadline := s.deps.now().Add(s.cfg.WaitLive)
+// abrirSesion abre la sesión en el motor y anota cuándo empezó. Si no puede, lo deja
+// dicho en los eventos y devuelve false.
+func (s *Supervisor) abrirSesion(opts relay.URLSessionOpts) bool {
+	if err := s.deps.Engine.StartURLSession(opts); err != nil {
+		if errors.Is(err, relay.ErrSessionInProgress) {
+			s.deps.Events("error", "url_source_busy", "la fuente por URL no pudo empezar: ya hay una emisión en curso")
+		} else {
+			s.deps.Events("error", "url_source_failed", "la fuente por URL no pudo abrir la sesión: "+err.Error())
+		}
+		return false
+	}
+	now := s.deps.now()
+	s.mu.Lock()
+	s.started = &now
+	s.mu.Unlock()
+	return true
+}
+
+// waitFirst consulta las fuentes hasta que una esté en vivo o venza el plazo. abierta dice
+// si la sesión ya está abierta (con reels), solo para explicar bien el final.
+func (s *Supervisor) waitFirst(ctx context.Context, deadline time.Time, abierta bool) (int, Resolved, bool) {
 	avisado := false
 	for {
 		s.probeAll(ctx)
@@ -381,7 +461,11 @@ func (s *Supervisor) waitFirst(ctx context.Context) (int, Resolved, bool) {
 			return i, r, true
 		}
 		if !s.deps.now().Before(deadline) {
-			s.deps.Events("warn", "url_source_none_live", "ninguna fuente estaba en vivo; la fuente por URL no arrancó")
+			msg := "ninguna fuente estaba en vivo; la fuente por URL no arrancó"
+			if abierta {
+				msg = "ninguna fuente llegó a estar en vivo a tiempo: fin de la sesión"
+			}
+			s.deps.Events("warn", "url_source_none_live", msg)
 			return 0, Resolved{}, false
 		}
 		if !avisado {
@@ -401,22 +485,39 @@ type candidate struct {
 
 // play reenvía una fuente hasta que falle, se congele, la desplace otra de más prioridad
 // o se cancele ctx. Devuelve el motivo del fin o, si fue un regreso, la fuente a la que
-// regresar; dioVideo dice si llegó a salir al menos un frame.
-func (s *Supervisor) play(ctx context.Context, idx int, res Resolved, tl *timeline, pc *pacer) (motivo string, regreso *candidate, dioVideo bool) {
+// regresar; dioVideo dice si llegó a salir al menos un frame (o, mientras suenan los
+// reels, a guardarse en el búfer).
+//
+// Si hay que esperar el audio (ses.midiendo), mide el nivel del directo. Con reels sonando,
+// el directo no sale: se guarda en el búfer hasta que empieza el audio, y entonces
+// alDirecto corta los reels y saca lo guardado desde el keyframe anterior al primer sonido.
+// Sin reels sale desde el principio y el audio solo decide cuándo se conectan los destinos
+// que lo esperan.
+func (s *Supervisor) play(ctx context.Context, idx int, res Resolved, ses *sesion) (motivo string, regreso *candidate, dioVideo bool) {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	stream, wait, err := s.deps.Runner.Open(runCtx, OpenSpec{Media: res.MediaURL, Audio: res.AudioURL, Encode: s.cfg.Encode})
+	ses.revisarReels()
+	spec := OpenSpec{Media: res.MediaURL, Audio: res.AudioURL, Encode: s.cfg.Encode}
+	var esp *esperaDirecto
+	if ses.midiendo() {
+		esp = ses.nuevaEspera()
+		spec.OnAudioLevel = esp.niveles.poner
+	}
+	stream, wait, err := s.deps.Runner.Open(runCtx, spec)
 	if err != nil {
 		return err.Error(), nil, false
 	}
-	tl.newSegment()
+	// Con reels sonando la salida es suya: el segmento del directo empieza en el cambio.
+	if esp == nil || esp.buf == nil {
+		ses.out.segmento()
+	}
 
 	type item struct {
 		msg *relay.Message
 		err error
 	}
-	ch := make(chan item, 256)
+	ch := make(chan item, ses.capacidadCola(esp))
 	// llegada es cuándo llegó de ffmpeg el último frame de vídeo, en UnixNano. El detector
 	// de congelamiento mira esto y no lo que ya salió hacia los destinos: con el reparto a
 	// ritmo real (pacer.go) lo que sale va unos segundos por detrás de lo que llega, y
@@ -459,9 +560,6 @@ func (s *Supervisor) play(ctx context.Context, idx int, res Resolved, tl *timeli
 	}
 	stall := time.NewTicker(revisar)
 	defer stall.Stop()
-	espera := time.NewTimer(0)
-	<-espera.C
-	defer espera.Stop()
 	// El regreso a una fuente de más prioridad se consulta en otra goroutine: yt-dlp
 	// tarda segundos, y hacerlo dentro de este bucle frenaría el reenvío y podría
 	// disparar el detector de congelamiento sobre una fuente sana.
@@ -498,7 +596,36 @@ func (s *Supervisor) play(ctx context.Context, idx int, res Resolved, tl *timeli
 			}
 		}()
 	}
+
+	// Espera del audio de esta apertura.
+	var avisoNiveles <-chan struct{}
+	var maxEspera <-chan time.Time
+	if esp != nil {
+		s.setAwaiting(true)
+		defer s.setAwaiting(false)
+		defer esp.niveles.cerrar()
+		avisoNiveles = esp.niveles.aviso
+		if ses.audio.MaxWait > 0 {
+			t := time.NewTimer(ses.audio.MaxWait)
+			defer t.Stop()
+			maxEspera = t.C
+		}
+	}
+	// pasar cambia al directo; tras él no se mide más.
+	pasar := func(ts uint32) (*candidate, bool) {
+		avisoNiveles, maxEspera = nil, nil
+		c, ok := s.alDirecto(ctx, ses, esp, ts, preempt)
+		esp = nil
+		return c, ok
+	}
 	vioVideo := false
+	// cortado es el final cuando la salida no pudo seguir: un regreso o la cancelación.
+	cortado := func(c *candidate) (string, *candidate, bool) {
+		if c != nil {
+			return "", c, vioVideo
+		}
+		return "detenida", nil, vioVideo
+	}
 
 	for {
 		select {
@@ -514,6 +641,32 @@ func (s *Supervisor) play(ctx context.Context, idx int, res Resolved, tl *timeli
 			return fmt.Sprintf("sin video durante %s", s.cfg.StallTimeout), nil, true
 		case c := <-preempt:
 			return "", &c, vioVideo
+		case <-avisoNiveles:
+			ts, ok := esp.alimentar()
+			if !ok {
+				continue
+			}
+			s.deps.Events("info", "url_source_audio_start", fmt.Sprintf("%s: empezó el audio del directo", s.label(idx)))
+			if c, ok := pasar(ts); !ok {
+				return cortado(c)
+			}
+		case <-maxEspera:
+			s.deps.Events("warn", "url_source_audio_timeout",
+				fmt.Sprintf("%s: sin audio tras %s en vivo; se pasa al directo igual", s.label(idx), ses.audio.MaxWait))
+			// Sin inicio del audio, el directo empieza ya: en el último keyframe guardado.
+			if c, ok := pasar(math.MaxUint32); !ok {
+				return cortado(c)
+			}
+		case <-ses.finReels():
+			// Ningún reel dio video: se sigue como sin reels, y lo guardado sale ya.
+			ses.reels = nil
+			if esp != nil && esp.buf != nil {
+				guardado := esp.buf.from(math.MaxUint32)
+				esp.buf = nil
+				if c, ok := s.emitirGuardado(ctx, ses, guardado, preempt); !ok {
+					return cortado(c)
+				}
+			}
 		case it, abierto := <-ch:
 			if !abierto {
 				return "la fuente terminó", nil, vioVideo
@@ -528,21 +681,19 @@ func (s *Supervisor) play(ctx context.Context, idx int, res Resolved, tl *timeli
 				return it.err.Error(), nil, vioVideo
 			}
 			m := it.msg
-			m.Timestamp = tl.mapTS(m.Timestamp)
-			if d := pc.delay(m.Timestamp); d > 0 {
-				espera.Reset(d)
-				select {
-				case <-ctx.Done():
-					return "detenida", nil, vioVideo
-				case c := <-preempt:
-					return "", &c, vioVideo
-				case <-espera.C:
+			esVideo := m.Kind == relay.KindVideo && !m.IsSeqHeader
+			if esp != nil {
+				esp.observar(m)
+				if esp.buf != nil {
+					esp.buf.push(m)
+					vioVideo = vioVideo || esVideo
+					continue
 				}
 			}
-			if m.Kind == relay.KindVideo && !m.IsSeqHeader {
-				vioVideo = true
+			if c, ok := ses.out.enviar(ctx, m, preempt); !ok {
+				return cortado(c)
 			}
-			s.deps.Engine.OnMessage(m)
+			vioVideo = vioVideo || esVideo
 		}
 	}
 }

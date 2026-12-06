@@ -111,6 +111,9 @@ func (p *reelPlayer) play(ctx context.Context, path string) (dioVideo, parar boo
 	spec := OpenSpec{Media: path, Reel: true, ReelSilent: !p.hasAudio(path), Encode: &p.encode}
 	stream, wait, err := p.runner.Open(runCtx, spec)
 	if err != nil {
+		if ctx.Err() != nil {
+			return false, true
+		}
 		p.events("warn", "url_source_reel_error", fmt.Sprintf("%s: %v", name, err))
 		return false, false
 	}
@@ -155,6 +158,9 @@ func (p *reelPlayer) play(ctx context.Context, path string) (dioVideo, parar boo
 				return dioVideo, true
 			}
 			if it.err != nil {
+				if ctx.Err() != nil { // el error lo provocó la cancelación: no es un reel roto
+					return dioVideo, true
+				}
 				if !dioVideo {
 					motivo := "no dio video"
 					if !errors.Is(it.err, io.EOF) {

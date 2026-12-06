@@ -266,3 +266,31 @@ func TestReelEmitFalsoParaSinError(t *testing.T) {
 		t.Fatal("run no volvió")
 	}
 }
+
+// TestReelCanceladoNoAvisaError: al pasar al directo se cancela el reproductor, y el error
+// de lectura que provoca la cancelación no es un reel roto.
+func TestReelCanceladoNoAvisaError(t *testing.T) {
+	// La carrera es entre ctx.Done y el error de lectura ya encolado: tras cancelar se
+	// deja tiempo a que el lector encole el error, y se repite para que salga.
+	for i := 0; i < 150; i++ {
+		h := newReelHarness(t)
+		h.add(t, "a.mp4", "mudo")
+		ctx, cancel := context.WithCancel(context.Background())
+		primero := true
+		done := h.start(ctx, func(*relay.Message) bool {
+			if primero {
+				primero = false
+				cancel()
+				time.Sleep(5 * time.Millisecond)
+			}
+			return true
+		})
+		if err := <-done; err != nil {
+			t.Fatalf("run = %v, quería nil", err)
+		}
+		cancel()
+		if e, ok := h.hasEvent("url_source_reel_error"); ok {
+			t.Fatalf("vuelta %d: evento %q tras cancelar", i, e)
+		}
+	}
+}

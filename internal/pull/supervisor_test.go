@@ -2,7 +2,11 @@ package pull
 
 import (
 	"context"
+	"encoding/binary"
 	"io"
+	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -51,16 +55,60 @@ func (f *fakeResolver) Resolve(_ context.Context, url, _ string, _ int) (Resolve
 
 // fakeRunner sirve FLV sintético. Cada media URL tiene un modo: "ok" emite sin parar,
 // "stall" emite unos frames y se calla con la conexión abierta, "eof" emite unos frames y
-// cierra.
+// cierra, "mudo" da solo el preámbulo y se calla. Con un planDirecto (setLive) emite a
+// ritmo real y mide el audio.
 type fakeRunner struct {
-	mu    sync.Mutex
-	modes map[string]string
-	opens map[string]int
-	specs map[string]OpenSpec // el último OpenSpec recibido, por "media:"+ruta (solo reels)
+	mu       sync.Mutex
+	modes    map[string]string
+	plans    map[string]planDirecto
+	opens    map[string]int
+	openedAt map[string]time.Time // primera apertura
+	specs    map[string]OpenSpec  // el último OpenSpec recibido, por "media:"+ruta
+	total    int                  // procesos abiertos
+	waited   int                  // procesos recogidos con wait
+	bloqueo  time.Duration        // lo más que llegó a bloquearse una escritura de un directo
 }
 
+// planDirecto describe un directo a ritmo real: un frame de vídeo y uno de audio cada
+// pasoRT ms (timestamps n·pasoRT, keyframe cada 30 frames) y, si se mide, un nivel de audio
+// cada 100 ms con el reloj desplazado desfaseNiveles respecto al FLV.
+type planDirecto struct {
+	suenaDesde int // frame desde el que el audio suena a −20 dB; <0 = siempre en silencio
+	cortaEn    int // frame en el que la fuente se cierra; 0 = no se cierra
+}
+
+const (
+	pasoRT         = 5
+	desfaseNiveles = 1400 * time.Millisecond
+)
+
 func newFakeRunner() *fakeRunner {
-	return &fakeRunner{modes: map[string]string{}, opens: map[string]int{}, specs: map[string]OpenSpec{}}
+	return &fakeRunner{modes: map[string]string{}, plans: map[string]planDirecto{}, opens: map[string]int{},
+		openedAt: map[string]time.Time{}, specs: map[string]OpenSpec{}}
+}
+
+func (f *fakeRunner) setLive(url string, p planDirecto) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.plans["media:"+url] = p
+}
+
+func (f *fakeRunner) firstOpen(url string) time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.openedAt["media:"+url]
+}
+
+func (f *fakeRunner) procesos() (total, waited int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.total, f.waited
+}
+
+func (f *fakeRunner) maxBloqueo() time.Duration {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.bloqueo
 }
 
 func (f *fakeRunner) lastSpec(media string) OpenSpec {
@@ -88,22 +136,41 @@ func (f *fakeRunner) Open(ctx context.Context, spec OpenSpec) (io.ReadCloser, fu
 	}
 	f.mu.Lock()
 	mode := f.modes[media]
+	plan, conPlan := f.plans[media]
 	f.opens[media]++
+	if _, ok := f.openedAt[media]; !ok {
+		f.openedAt[media] = time.Now()
+	}
 	f.specs[media] = spec
+	f.total++
 	f.mu.Unlock()
 	if mode == "" {
 		mode = "ok"
+	}
+	marca := byte('L')
+	if spec.Reel {
+		marca = 'R'
 	}
 	pr, pw := io.Pipe()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		w := newFLVWriter(pw)
+		w.marca = marca
 		if mode == "dead" { // abre y cierra sin dar nada: un HLS que ya terminó
 			_ = pw.Close()
 			return
 		}
 		if err := w.preamble(); err != nil {
+			return
+		}
+		if conPlan {
+			f.directo(ctx, w, pw, plan, spec.OnAudioLevel)
+			return
+		}
+		if mode == "mudo" {
+			<-ctx.Done()
+			_ = pw.CloseWithError(ctx.Err())
 			return
 		}
 		if mode == "burst" || mode == "burststall" {
@@ -143,30 +210,115 @@ func (f *fakeRunner) Open(ctx context.Context, spec OpenSpec) (io.ReadCloser, fu
 			}
 		}
 	}()
-	return pr, func() error { <-done; return nil }, nil
+	var once sync.Once
+	return pr, func() error {
+		<-done
+		once.Do(func() {
+			f.mu.Lock()
+			f.waited++
+			f.mu.Unlock()
+		})
+		return nil
+	}, nil
+}
+
+// directo emite a ritmo real según plan.
+func (f *fakeRunner) directo(ctx context.Context, w *flvWriter, pw *io.PipeWriter, p planDirecto, nivel func(AudioLevel)) {
+	for n := 0; ; n++ {
+		if p.cortaEn > 0 && n == p.cortaEn {
+			_ = pw.Close()
+			return
+		}
+		if nivel != nil && n%(100/pasoRT) == 0 {
+			db := math.Inf(-1)
+			if p.suenaDesde >= 0 && n >= p.suenaDesde {
+				db = -20
+			}
+			nivel(AudioLevel{PTS: desfaseNiveles + time.Duration(n*pasoRT)*time.Millisecond, RMSdB: db})
+		}
+		t0 := time.Now()
+		if err := w.frame(n, uint32(n*pasoRT)); err != nil {
+			return
+		}
+		if d := time.Since(t0); d > 0 {
+			f.mu.Lock()
+			f.bloqueo = max(f.bloqueo, d)
+			f.mu.Unlock()
+		}
+		select {
+		case <-ctx.Done():
+			_ = pw.CloseWithError(ctx.Err())
+			return
+		case <-time.After(pasoRT * time.Millisecond):
+		}
+	}
+}
+
+// origenFrame devuelve la marca ('R' reel, 'L' directo) y el timestamp de entrada de un frame
+// de vídeo del fakeRunner.
+func origenFrame(m relay.Message) (marca byte, ts uint32, ok bool) {
+	if m.Kind != relay.KindVideo || m.IsSeqHeader || len(m.Payload) < 15 {
+		return 0, 0, false
+	}
+	return m.Payload[10], binary.BigEndian.Uint32(m.Payload[11:15]), true
 }
 
 type fakeEngine struct {
-	mu       sync.Mutex
-	vidAt    []time.Time
-	starts   int
-	ends     int
-	busy     bool
-	msgs     []relay.Message
-	lastVid  uint32
-	retroces int
+	mu        sync.Mutex
+	vidAt     []time.Time
+	starts    int
+	ends      int
+	busy      bool
+	msgs      []relay.Message
+	lastVid   uint32
+	retroces  int
+	opts      []relay.URLSessionOpts
+	releases  int
+	releaseAt time.Time
+	msgsAlLib int // mensajes recibidos cuando llegó ReleaseAudio
 }
 
-func (e *fakeEngine) ReleaseAudio() {}
+func (e *fakeEngine) ReleaseAudio() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.releases++
+	e.releaseAt = time.Now()
+	e.msgsAlLib = len(e.msgs)
+}
 
-func (e *fakeEngine) StartURLSession(relay.URLSessionOpts) error {
+func (e *fakeEngine) StartURLSession(o relay.URLSessionOpts) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.busy {
 		return relay.ErrSessionInProgress
 	}
 	e.starts++
+	e.opts = append(e.opts, o)
 	return nil
+}
+
+func (e *fakeEngine) released() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.releases
+}
+
+// copia devuelve los mensajes recibidos hasta ahora.
+func (e *fakeEngine) copia() []relay.Message {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]relay.Message(nil), e.msgs...)
+}
+
+// directos cuenta los frames de vídeo del directo (marca 'L') en msgs.
+func directos(msgs []relay.Message) int {
+	n := 0
+	for _, m := range msgs {
+		if marca, _, ok := origenFrame(m); ok && marca == 'L' {
+			n++
+		}
+	}
+	return n
 }
 
 func (e *fakeEngine) OnMessage(m *relay.Message) {
@@ -197,12 +349,25 @@ func (e *fakeEngine) counts() (starts, ends, msgs, retroces int) {
 type eventLog struct {
 	mu    sync.Mutex
 	kinds []string
+	at    map[string]time.Time // primera vez de cada tipo
 }
 
 func (l *eventLog) add(_, kind, _ string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.kinds = append(l.kinds, kind)
+	if l.at == nil {
+		l.at = map[string]time.Time{}
+	}
+	if _, ok := l.at[kind]; !ok {
+		l.at[kind] = time.Now()
+	}
+}
+
+func (l *eventLog) first(kind string) time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.at[kind]
 }
 
 func (l *eventLog) has(kind string) bool {
@@ -546,4 +711,334 @@ func TestElCongelamientoSeMideEnLaLlegada(t *testing.T) {
 		t.Errorf("cambió a los %s; con 3 s guardados y 500 ms de umbral debía cambiar a ~0,5 s", d)
 	}
 	h.sup.Stop()
+}
+
+// --- reels de espera y espera del audio ------------------------------------------------
+
+// conReels prepara una carpeta con dos reels cortos que se turnan y la añade a cfg, con
+// la espera del audio y el formato fijo.
+func conReels(t *testing.T, h *harness, cfg *Config) {
+	t.Helper()
+	dir := t.TempDir()
+	for _, n := range []string{"a.mp4", "b.mp4"} {
+		p := filepath.Join(dir, n)
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		h.run.setMode(p, "eof")
+	}
+	cfg.Reels = &ReelsConfig{Dir: dir}
+	cfg.Encode = &Encode{Fixed: true, KeyframeSeconds: 1}
+	if cfg.Audio == nil {
+		cfg.Audio = &AudioWait{ThresholdDB: -50, Min: 300 * time.Millisecond}
+	}
+}
+
+func TestReelsHastaElAudio(t *testing.T) {
+	h := newHarness()
+	h.res.set("a", StatusOffline, "")
+	// Suena desde el frame 100 (500 ms de entrada): el keyframe anterior es el 90 (450 ms).
+	h.run.setLive("a", planDirecto{suenaDesde: 100})
+	cfg := testConfig("a")
+	cfg.StallTimeout = time.Second
+	cfg.WaitLive = time.Minute
+	cfg.Audio = &AudioWait{ThresholdDB: -50, Min: 300 * time.Millisecond, RecordAtAudio: true}
+	conReels(t, h, &cfg)
+	if err := h.sup.Start(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	defer h.sup.Stop()
+
+	eventually(t, "reels sonando", func() bool {
+		st := h.sup.Status()
+		return st.State == StateReels && st.Reel != ""
+	})
+	h.eng.mu.Lock()
+	opts := append([]relay.URLSessionOpts(nil), h.eng.opts...)
+	h.eng.mu.Unlock()
+	if len(opts) != 1 || opts[0] != (relay.URLSessionOpts{HoldForAudio: true, RecordAtAudio: true}) {
+		t.Fatalf("StartURLSession = %+v; con reels la sesión se abre ya, reteniendo el audio", opts)
+	}
+
+	h.res.set("a", StatusLive, "va")
+	eventually(t, "directo abierto esperando el audio", func() bool { return h.sup.Status().AwaitingAudio })
+	if st := h.sup.Status(); st.Reel == "" {
+		t.Errorf("mientras se espera el audio siguen los reels: %+v", st)
+	}
+	if n := directos(h.eng.copia()); n != 0 {
+		t.Errorf("salieron %d frames del directo antes del audio", n)
+	}
+
+	eventually(t, "pasar al directo", func() bool {
+		st := h.sup.Status()
+		return h.eng.released() == 1 && st.State == StateLive && !st.AwaitingAudio && st.Reel == ""
+	})
+	eventually(t, "frames del directo", func() bool { return directos(h.eng.copia()) > 10 })
+	if !h.ev.has("url_source_audio_start") {
+		t.Errorf("falta url_source_audio_start: %v", h.ev.kinds)
+	}
+
+	msgs := h.eng.copia()
+	primero := -1
+	for i, m := range msgs {
+		if marca, ts, ok := origenFrame(m); ok && marca == 'L' {
+			if !m.IsKeyframe || ts != 450 {
+				t.Errorf("el primer frame del directo tiene ts de entrada %d (keyframe=%v); quería el keyframe de 450", ts, m.IsKeyframe)
+			}
+			primero = i
+			break
+		}
+	}
+	for _, m := range msgs[primero:] {
+		if marca, _, ok := origenFrame(m); ok && marca == 'R' {
+			t.Fatal("salió un reel después del directo")
+		}
+	}
+	reels := 0
+	for _, m := range msgs[:primero] {
+		if marca, _, ok := origenFrame(m); ok && marca == 'R' {
+			reels++
+		}
+	}
+	if reels == 0 {
+		t.Error("no salió ningún reel antes del directo")
+	}
+	if _, _, _, r := h.eng.counts(); r != 0 {
+		t.Errorf("la línea de tiempo retrocedió %d veces", r)
+	}
+	h.sup.Stop()
+	if n := h.eng.released(); n != 1 {
+		t.Errorf("ReleaseAudio llamado %d veces, quería 1", n)
+	}
+}
+
+func TestAudioMaxEspera(t *testing.T) {
+	h := newHarness()
+	h.res.set("a", StatusLive, "va")
+	h.run.setLive("a", planDirecto{suenaDesde: -1})
+	cfg := testConfig("a")
+	cfg.StallTimeout = time.Second
+	cfg.WaitLive = time.Minute
+	cfg.Audio = &AudioWait{ThresholdDB: -50, Min: 300 * time.Millisecond, MaxWait: 400 * time.Millisecond}
+	conReels(t, h, &cfg)
+	if err := h.sup.Start(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	defer h.sup.Stop()
+	eventually(t, "vencer la espera", func() bool { return h.ev.has("url_source_audio_timeout") && h.eng.released() == 1 })
+	h.eng.mu.Lock()
+	lib := h.eng.releaseAt
+	h.eng.mu.Unlock()
+	if d := lib.Sub(h.run.firstOpen("a")); d < 400*time.Millisecond {
+		t.Errorf("ReleaseAudio a los %s de abrir el directo; quería tras MaxWait (400 ms)", d)
+	}
+	if h.ev.has("url_source_audio_start") {
+		t.Error("en silencio no debe haber url_source_audio_start")
+	}
+	eventually(t, "frames del directo", func() bool { return directos(h.eng.copia()) > 10 })
+	for _, m := range h.eng.copia() {
+		if marca, _, ok := origenFrame(m); ok && marca == 'L' {
+			if !m.IsKeyframe {
+				t.Error("el directo debe empezar en un keyframe")
+			}
+			break
+		}
+	}
+}
+
+func TestSinReelsLosDestinosEsperanElAudio(t *testing.T) {
+	h := newHarness()
+	h.res.set("a", StatusLive, "va")
+	h.run.setLive("a", planDirecto{suenaDesde: 100})
+	cfg := testConfig("a")
+	cfg.StallTimeout = time.Second
+	cfg.Audio = &AudioWait{ThresholdDB: -50, Min: 300 * time.Millisecond}
+	if err := h.sup.Start(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	defer h.sup.Stop()
+	eventually(t, "detectar el audio", func() bool { return h.eng.released() == 1 })
+	h.eng.mu.Lock()
+	opts := append([]relay.URLSessionOpts(nil), h.eng.opts...)
+	antes := directos(h.eng.msgs[:h.eng.msgsAlLib])
+	h.eng.mu.Unlock()
+	if len(opts) != 1 || opts[0] != (relay.URLSessionOpts{HoldForAudio: true}) {
+		t.Errorf("StartURLSession = %+v; quería HoldForAudio", opts)
+	}
+	if antes == 0 {
+		t.Error("sin reels el directo sale desde el principio, antes del audio")
+	}
+	if h.run.lastSpec("a").OnAudioLevel == nil {
+		t.Error("con espera del audio hay que medir el nivel")
+	}
+	if !h.ev.has("url_source_audio_start") {
+		t.Errorf("falta url_source_audio_start: %v", h.ev.kinds)
+	}
+}
+
+func TestSinReelsNiEsperaComoHoy(t *testing.T) {
+	h := newHarness()
+	h.res.set("a", StatusLive, "va")
+	if err := h.sup.Start(context.Background(), testConfig("a")); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "al aire", func() bool { return h.sup.Status().State == StateLive })
+	eventually(t, "frames", func() bool { _, _, n, _ := h.eng.counts(); return n > 5 })
+	h.sup.Stop()
+	if h.run.lastSpec("a").OnAudioLevel != nil {
+		t.Error("sin reels ni espera no se mide el audio")
+	}
+	h.eng.mu.Lock()
+	defer h.eng.mu.Unlock()
+	if len(h.eng.opts) != 1 || h.eng.opts[0] != (relay.URLSessionOpts{}) {
+		t.Errorf("StartURLSession = %+v; quería opciones vacías", h.eng.opts)
+	}
+	if h.eng.releases != 0 {
+		t.Error("sin espera no se llama a ReleaseAudio")
+	}
+}
+
+func TestDirectoCaeAntesDelAudio(t *testing.T) {
+	t.Run("vuelve con audio", func(t *testing.T) {
+		h := newHarness()
+		h.res.set("a", StatusLive, "va")
+		// Se cae en silencio a los 200 ms.
+		h.run.setLive("a", planDirecto{suenaDesde: -1, cortaEn: 40})
+		cfg := testConfig("a")
+		cfg.StallTimeout = time.Second
+		cfg.WaitLive = 300 * time.Millisecond
+		cfg.EndGrace = 2 * time.Second
+		conReels(t, h, &cfg)
+		inicio := time.Now()
+		if err := h.sup.Start(context.Background(), cfg); err != nil {
+			t.Fatal(err)
+		}
+		defer h.sup.Stop()
+		eventually(t, "abrir el directo", func() bool { return h.run.openCount("a") >= 1 })
+		h.res.set("a", StatusOffline, "")
+		eventually(t, "perder el directo", func() bool { return h.ev.has("url_source_lost") })
+		// Pasado WaitLive la sesión sigue, con los reels.
+		for time.Since(inicio) < cfg.WaitLive+300*time.Millisecond {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if st := h.sup.Status(); st.State != StateReels || st.Reel == "" || !h.sup.Running() {
+			t.Fatalf("tras caerse antes del audio siguen los reels; estado = %+v", st)
+		}
+		if _, e, _, _ := h.eng.counts(); e != 0 {
+			t.Fatal("la sesión se cerró antes de caída+EndGrace")
+		}
+		h.run.setLive("a", planDirecto{suenaDesde: 0})
+		h.res.set("a", StatusLive, "va")
+		eventually(t, "pasar al directo", func() bool {
+			return h.eng.released() == 1 && h.sup.Status().State == StateLive
+		})
+		if h.ev.has("url_source_none_live") || h.ev.has("url_source_ended") {
+			t.Errorf("la sesión no debía terminar: %v", h.ev.kinds)
+		}
+		if _, _, _, r := h.eng.counts(); r != 0 {
+			t.Errorf("la línea de tiempo retrocedió %d veces", r)
+		}
+	})
+	t.Run("sin regreso termina en caída+EndGrace", func(t *testing.T) {
+		h := newHarness()
+		h.res.set("a", StatusLive, "va")
+		h.run.setLive("a", planDirecto{suenaDesde: -1, cortaEn: 40})
+		cfg := testConfig("a")
+		cfg.StallTimeout = time.Second
+		cfg.WaitLive = 100 * time.Millisecond
+		cfg.EndGrace = 600 * time.Millisecond
+		conReels(t, h, &cfg)
+		if err := h.sup.Start(context.Background(), cfg); err != nil {
+			t.Fatal(err)
+		}
+		defer h.sup.Stop()
+		eventually(t, "abrir el directo", func() bool { return h.run.openCount("a") >= 1 })
+		h.res.set("a", StatusOffline, "")
+		eventually(t, "cerrar la sesión", func() bool { _, e, _, _ := h.eng.counts(); return e == 1 })
+		if d := h.ev.first("url_source_ended").Sub(h.ev.first("url_source_lost")); d < 550*time.Millisecond {
+			t.Errorf("terminó %s después de la caída; quería EndGrace (600 ms)", d)
+		}
+	})
+	t.Run("WaitLive más tardío manda", func(t *testing.T) {
+		h := newHarness()
+		h.res.set("a", StatusLive, "va")
+		h.run.setLive("a", planDirecto{suenaDesde: -1, cortaEn: 40})
+		cfg := testConfig("a")
+		cfg.StallTimeout = time.Second
+		cfg.WaitLive = 900 * time.Millisecond
+		cfg.EndGrace = 100 * time.Millisecond
+		conReels(t, h, &cfg)
+		inicio := time.Now()
+		if err := h.sup.Start(context.Background(), cfg); err != nil {
+			t.Fatal(err)
+		}
+		defer h.sup.Stop()
+		eventually(t, "abrir el directo", func() bool { return h.run.openCount("a") >= 1 })
+		h.res.set("a", StatusOffline, "")
+		eventually(t, "cerrar la sesión", func() bool { _, e, _, _ := h.eng.counts(); return e == 1 })
+		if d := h.ev.first("url_source_ended").Sub(inicio); d < 850*time.Millisecond {
+			t.Errorf("terminó a los %s; con reels quería al menos WaitLive (900 ms)", d)
+		}
+	})
+}
+
+// TestPrerollNoDisparaCongelamiento: tras el cambio, lo que sale va por detrás de lo que
+// llega (el preroll guardado). Ni eso debe parecer un congelamiento ni la fuente debe
+// quedar frenada mientras se reparte lo guardado.
+func TestPrerollNoDisparaCongelamiento(t *testing.T) {
+	h := newHarness()
+	h.res.set("a", StatusLive, "va")
+	h.run.setLive("a", planDirecto{suenaDesde: 40})
+	cfg := testConfig("a")
+	cfg.StallTimeout = 300 * time.Millisecond
+	cfg.WaitLive = time.Minute
+	// Preroll de ~1,35 s (desde el keyframe anterior hasta la detección): más que
+	// StallTimeout y más mensajes de los que caben en la cola de siempre.
+	cfg.Audio = &AudioWait{ThresholdDB: -50, Min: 1200 * time.Millisecond}
+	conReels(t, h, &cfg)
+	if err := h.sup.Start(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	defer h.sup.Stop()
+	eventually(t, "pasar al directo", func() bool { return h.eng.released() == 1 })
+	time.Sleep(2 * time.Second)
+	if h.ev.has("url_source_lost") || h.run.openCount("a") != 1 {
+		t.Errorf("el preroll disparó el congelamiento: eventos %v, aperturas %d", h.ev.kinds, h.run.openCount("a"))
+	}
+	if b := h.run.maxBloqueo(); b > 150*time.Millisecond {
+		t.Errorf("la fuente quedó bloqueada %s mientras salía lo guardado", b)
+	}
+}
+
+func TestStopDuranteLosReels(t *testing.T) {
+	h := newHarness()
+	h.res.set("a", StatusLive, "va")
+	h.run.setLive("a", planDirecto{suenaDesde: -1})
+	cfg := testConfig("a")
+	cfg.StallTimeout = time.Second
+	cfg.WaitLive = time.Minute
+	conReels(t, h, &cfg)
+	if err := h.sup.Start(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "reels y directo esperando el audio", func() bool {
+		st := h.sup.Status()
+		return st.AwaitingAudio && st.Reel != ""
+	})
+	done := make(chan struct{})
+	go func() { h.sup.Stop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop no volvió en 2 s")
+	}
+	if _, e, _, _ := h.eng.counts(); e != 1 {
+		t.Errorf("OnPublishEnd llamado %d veces, quería 1", e)
+	}
+	if total, waited := h.run.procesos(); total != waited {
+		t.Errorf("procesos abiertos %d, recogidos %d", total, waited)
+	}
+	if st := h.sup.Status(); st.State != StateIdle || st.Reel != "" || st.AwaitingAudio {
+		t.Errorf("tras Stop: %+v", st)
+	}
 }
