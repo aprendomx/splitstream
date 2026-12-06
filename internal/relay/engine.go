@@ -107,6 +107,8 @@ type Engine struct {
 	audioPending  bool
 	recordAtAudio bool
 	cerrando      bool
+	// liberando cuenta los ReleaseAudio que están añadiendo sinks; OnPublishEnd los espera antes de cerrar el hub.
+	liberando sync.WaitGroup
 
 	sessionWidth   int
 	sessionHeight  int
@@ -277,9 +279,13 @@ func (e *Engine) startSession(source, app, mensaje string, opts URLSessionOpts) 
 // ReleaseAudio conecta los destinos que esperaban al audio del directo. Es idempotente:
 // sin sesión, o si la sesión no espera audio (o ya lo liberó), no hace nada.
 //
-// Los sinks se construyen con el mutex suelto porque el provider habla con la base. Al
-// volver se comprueba que sigue siendo la MISMA sesión y que no está cerrándose: si
-// terminó mientras se construían, se descartan sin añadir nada.
+// Los sinks se construyen y se añaden con el mutex SUELTO: construirlos habla con la base,
+// y hub.Add puede esperar a que un sink anterior con el mismo id termine de parar (un
+// destino dado de alta en caliente durante la espera), y retener e.mu ahí congelaría la
+// ingesta (observe) y todo el motor. La garantía de que no se añade nada tras empezar a
+// cerrar la da liberando: OnPublishEnd marca cerrando y espera a que liberando termine
+// antes de cerrar el hub. liberando se incrementa bajo el mismo candado que comprueba
+// cerrando, así que Wait nunca se adelanta a un Add.
 func (e *Engine) ReleaseAudio() {
 	e.mu.Lock()
 	if e.sessionID == 0 || !e.audioPending || e.cerrando {
@@ -293,9 +299,6 @@ func (e *Engine) ReleaseAudio() {
 	e.mu.Unlock()
 
 	sinks, err := provider(req)
-	if err != nil {
-		e.log.Error("no se pudieron construir los destinos diferidos", "err", err)
-	}
 
 	e.mu.Lock()
 	if e.sessionID != id || e.cerrando {
@@ -305,14 +308,25 @@ func (e *Engine) ReleaseAudio() {
 		}
 		return
 	}
-	// Bajo el mutex: OnPublishEnd marca cerrando con él antes de cerrar el hub, así que
-	// ningún sink entra a un hub ya cerrado. AddSink no bloquea.
+	// Desde aquí hasta Done, OnPublishEnd espera antes de cerrar el hub. Solo cubre la
+	// fase de añadir, no la construcción: esa puede tardar y no toca el hub.
+	e.liberando.Add(1)
+	defer e.liberando.Done()
+	e.mu.Unlock()
+
 	for _, s := range sinks {
 		e.AddSink(s)
 	}
-	e.mu.Unlock()
 
-	e.logEvent(context.Background(), &id, nil, "info", "audio_release", "llegó el audio: se conectan los destinos diferidos")
+	// El evento se registra antes de liberar liberando: OnPublishEnd espera ese momento,
+	// así que nunca se escribe después de que la sesión terminó.
+	ctx := context.Background()
+	if err != nil {
+		e.log.Error("no se pudieron construir los destinos diferidos", "err", err)
+		e.logEvent(ctx, &id, nil, "warn", "audio_release", "llegó el audio pero no se pudieron construir los destinos diferidos")
+		return
+	}
+	e.logEvent(ctx, &id, nil, "info", "audio_release", "llegó el audio: se conectan los destinos diferidos")
 }
 
 // AddSink añade un destino a la sesión en curso y lo ARRANCA.
@@ -453,6 +467,9 @@ func (e *Engine) OnPublishEnd() {
 	if err := e.store.FinishSession(ctx, id, width, height, bitrate); err != nil {
 		e.log.Error("no se pudo cerrar la sesión", "sesion_id", id, "err", err)
 	}
+	// Un ReleaseAudio en vuelo termina de añadir sus sinks antes de cerrar el hub: así no
+	// queda ninguno colgado de una sesión que ya no existe.
+	e.liberando.Wait()
 	e.logEvent(ctx, &id, nil, "info", "publisher_disconnected", "el publisher se desconectó")
 	// Cerrar el hub para los sinks y vacía el preámbulo: la conexión saliente de esta
 	// sesión se cierra, y la siguiente abrirá una nueva con su propio timebase.
