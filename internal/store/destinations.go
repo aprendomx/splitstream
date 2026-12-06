@@ -95,6 +95,27 @@ func (p Platform) Valid() bool {
 	return false
 }
 
+// ConnectOn es el momento en que el destino se conecta durante la sesión. Duplica el CHECK
+// del esquema para que el error llegue antes y legible.
+type ConnectOn string
+
+const (
+	// ConnectOnStart conecta al arrancar la sesión (el comportamiento de siempre).
+	ConnectOnStart ConnectOn = "start"
+	// ConnectOnAudio espera a que llegue el audio del directo.
+	ConnectOnAudio ConnectOn = "audio"
+)
+
+// Valid indica si c es un momento de conexión conocido.
+func (c ConnectOn) Valid() bool { return c == ConnectOnStart || c == ConnectOnAudio }
+
+func validateConnectOn(c ConnectOn) error {
+	if !c.Valid() {
+		return invalidInput(fmt.Sprintf("momento de conexión %q no soportado: usa start o audio", c))
+	}
+	return nil
+}
+
 // Destination es un destino de retransmisión. No tiene campo para la clave: hay que
 // pedirla aparte, con DestinationKeyForRelay o con RevealDestinationKey, de modo que
 // serializar este struct nunca puede filtrarla.
@@ -115,6 +136,9 @@ type Destination struct {
 	// plataforma (YouTube): «probar destino» se salta, porque no hay clave inválida que
 	// probar. Sale del JOIN con destination_broadcasts.
 	KeyFromAPI bool
+	// ConnectOn siempre viene relleno: start si el destino no tiene fila en
+	// destination_connect.
+	ConnectOn ConnectOn
 }
 
 // NewDestination son los datos para crear un destino.
@@ -124,23 +148,27 @@ type NewDestination struct {
 	RTMPURL  string
 	Key      crypto.Secret
 	Enabled  bool
+	// ConnectOn vacío equivale a ConnectOnStart.
+	ConnectOn ConnectOn
 }
 
 // DestinationPatch es una modificación parcial: los campos nil no se tocan.
 type DestinationPatch struct {
-	Name     *string
-	Platform *Platform
-	RTMPURL  *string
-	Key      *crypto.Secret
-	Enabled  *bool
+	Name      *string
+	Platform  *Platform
+	RTMPURL   *string
+	Key       *crypto.Secret
+	Enabled   *bool
+	ConnectOn *ConnectOn
 }
 
 // ListDestinations devuelve todos los destinos ordenados por sort_order.
 func (d *DB) ListDestinations(ctx context.Context) ([]Destination, error) {
 	rows, err := d.ex.QueryContext(ctx,
-		`SELECT d.id, d.name, d.platform, d.rtmp_url, d.stream_key_last4, d.enabled, d.sort_order, d.created_at, d.updated_at, da.account_id, COALESCE(br.key_from_api, 0)
+		`SELECT d.id, d.name, d.platform, d.rtmp_url, d.stream_key_last4, d.enabled, d.sort_order, d.created_at, d.updated_at, da.account_id, COALESCE(br.key_from_api, 0), COALESCE(dc.connect_on, 'start')
 		 FROM destinations d LEFT JOIN destination_accounts da ON da.destination_id = d.id
 		   LEFT JOIN destination_broadcasts br ON br.destination_id = d.id
+		   LEFT JOIN destination_connect dc ON dc.destination_id = d.id
 		 ORDER BY d.sort_order, d.id`)
 	if err != nil {
 		return nil, fmt.Errorf("listar destinos: %w", err)
@@ -175,6 +203,12 @@ func (d *DB) CreateDestination(ctx context.Context, c *crypto.Cipher, in NewDest
 	if err := validateKey(in.Key); err != nil {
 		return nil, err
 	}
+	if in.ConnectOn == "" {
+		in.ConnectOn = ConnectOnStart
+	}
+	if err := validateConnectOn(in.ConnectOn); err != nil {
+		return nil, err
+	}
 
 	encrypted, err := c.Encrypt([]byte(in.Key.Reveal()))
 	if err != nil {
@@ -188,17 +222,30 @@ func (d *DB) CreateDestination(ctx context.Context, c *crypto.Cipher, in NewDest
 	}
 
 	now := nowRFC3339()
-	res, err := d.ex.ExecContext(ctx,
-		`INSERT INTO destinations
-		   (name, platform, rtmp_url, stream_key_encrypted, stream_key_last4, enabled, sort_order, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		in.Name, string(in.Platform), in.RTMPURL, encrypted, in.Key.Last4(), boolToInt(in.Enabled), next, now, now)
-	if err != nil {
-		return nil, fmt.Errorf("crear destino: %w", err)
+	var id int64
+	crear := func(tx *DB) error {
+		res, err := tx.ex.ExecContext(ctx,
+			`INSERT INTO destinations
+			   (name, platform, rtmp_url, stream_key_encrypted, stream_key_last4, enabled, sort_order, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			in.Name, string(in.Platform), in.RTMPURL, encrypted, in.Key.Last4(), boolToInt(in.Enabled), next, now, now)
+		if err != nil {
+			return fmt.Errorf("crear destino: %w", err)
+		}
+		if id, err = res.LastInsertId(); err != nil {
+			return fmt.Errorf("crear destino: %w", err)
+		}
+		return tx.setConnectOn(ctx, id, in.ConnectOn)
 	}
-	id, err := res.LastInsertId()
+	// El destino y su momento de conexión van juntos o no va ninguno. Si ya venimos dentro
+	// de una transacción se reutiliza: InTx no se anida.
+	if _, enTx := d.ex.(*sql.Tx); enTx {
+		err = crear(d)
+	} else {
+		err = d.InTx(ctx, crear)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("crear destino: %w", err)
+		return nil, err
 	}
 	return d.destination(ctx, id)
 }
@@ -251,6 +298,12 @@ func (d *DB) UpdateDestination(ctx context.Context, c *crypto.Cipher, id int64, 
 		args = append(args, boolToInt(*patch.Enabled))
 	}
 
+	if patch.ConnectOn != nil {
+		if err := validateConnectOn(*patch.ConnectOn); err != nil {
+			return nil, err
+		}
+	}
+
 	// Cambiar de plataforma invalida el enlace con la cuenta: una cuenta de Twitch no
 	// puede quedar colgando de un destino de YouTube (el título en vivo y el chat irían
 	// a la plataforma equivocada). Se borra el enlace y el panel vuelve a pedir la cuenta.
@@ -261,6 +314,11 @@ func (d *DB) UpdateDestination(ctx context.Context, c *crypto.Cipher, id int64, 
 			query := "UPDATE destinations SET " + joinComma(sets) + " WHERE id = ?"
 			if _, err := tx.ex.ExecContext(ctx, query, args...); err != nil {
 				return fmt.Errorf("actualizar destino: %w", err)
+			}
+		}
+		if patch.ConnectOn != nil {
+			if err := tx.setConnectOn(ctx, id, *patch.ConnectOn); err != nil {
+				return err
 			}
 		}
 		if cambiaPlataforma {
@@ -288,6 +346,17 @@ func (d *DB) UpdateDestination(ctx context.Context, c *crypto.Cipher, id int64, 
 		return nil, err
 	}
 	return d.destination(ctx, id)
+}
+
+// setConnectOn guarda el momento de conexión del destino.
+func (d *DB) setConnectOn(ctx context.Context, id int64, c ConnectOn) error {
+	if _, err := d.ex.ExecContext(ctx,
+		`INSERT INTO destination_connect (destination_id, connect_on) VALUES (?, ?)
+		 ON CONFLICT(destination_id) DO UPDATE SET connect_on = excluded.connect_on`,
+		id, string(c)); err != nil {
+		return fmt.Errorf("guardar el momento de conexión del destino: %w", err)
+	}
+	return nil
 }
 
 // DeleteDestination borra el destino. Los eventos asociados sobreviven con
@@ -429,9 +498,10 @@ func (d *DB) DestinationByID(ctx context.Context, id int64) (*Destination, error
 
 func (d *DB) destination(ctx context.Context, id int64) (*Destination, error) {
 	row := d.ex.QueryRowContext(ctx,
-		`SELECT d.id, d.name, d.platform, d.rtmp_url, d.stream_key_last4, d.enabled, d.sort_order, d.created_at, d.updated_at, da.account_id, COALESCE(br.key_from_api, 0)
+		`SELECT d.id, d.name, d.platform, d.rtmp_url, d.stream_key_last4, d.enabled, d.sort_order, d.created_at, d.updated_at, da.account_id, COALESCE(br.key_from_api, 0), COALESCE(dc.connect_on, 'start')
 		 FROM destinations d LEFT JOIN destination_accounts da ON da.destination_id = d.id
 		   LEFT JOIN destination_broadcasts br ON br.destination_id = d.id
+		   LEFT JOIN destination_connect dc ON dc.destination_id = d.id
 		 WHERE d.id = ?`, id)
 	dest, err := scanDestination(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -453,9 +523,10 @@ func scanDestination(s scanner) (*Destination, error) {
 		updatedAt  string
 		acct       sql.NullInt64
 		keyFromAPI int
+		connectOn  string
 	)
 	if err := s.Scan(&dest.ID, &dest.Name, &platform, &dest.RTMPURL, &last4,
-		&enabled, &dest.SortOrder, &createdAt, &updatedAt, &acct, &keyFromAPI); err != nil {
+		&enabled, &dest.SortOrder, &createdAt, &updatedAt, &acct, &keyFromAPI, &connectOn); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
@@ -466,6 +537,7 @@ func scanDestination(s scanner) (*Destination, error) {
 	dest.KeyMask = crypto.Secret(last4).Mask()
 	dest.Enabled = enabled == 1
 	dest.KeyFromAPI = keyFromAPI == 1
+	dest.ConnectOn = ConnectOn(connectOn)
 	if acct.Valid {
 		v := acct.Int64
 		dest.AccountID = &v

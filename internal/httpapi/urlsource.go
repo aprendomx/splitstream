@@ -167,6 +167,15 @@ func (s *Server) handlePutURLSource(w http.ResponseWriter, r *http.Request) {
 		PollSeconds: in.PollSeconds, ReturnToPrimary: in.ReturnToPrimary, MaxHeight: in.MaxHeight,
 		Transcode: in.Transcode, VideoKbps: in.VideoKbps, KeyframeSeconds: in.KeyframeSeconds,
 	}
+	// Los ajustes de reels aún no viajan por esta API: se conservan los guardados para que
+	// un PUT no los reinicie ni los invalide.
+	actual, err := s.db.URLSourceSettings(r.Context())
+	if err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	cfg.ReelsEnabled, cfg.AudioThresholdDB = actual.ReelsEnabled, actual.AudioThresholdDB
+	cfg.AudioMinMS, cfg.AudioMaxWaitMinutes = actual.AudioMinMS, actual.AudioMaxWaitMinutes
 	for i, src := range in.Sources {
 		if err := pull.ValidateURL(src.URL); err != nil {
 			writeError(w, http.StatusBadRequest, codeInvalidInput, mensajeFuenteInvalida(i+1))

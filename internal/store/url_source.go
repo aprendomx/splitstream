@@ -27,8 +27,15 @@ type URLSourceSettings struct {
 	Transcode       bool
 	VideoKbps       int
 	KeyframeSeconds int
-	Sources         []URLSource
-	UpdatedAt       time.Time
+	// Reels de espera: mientras no hay audio en vivo se emite un reel. AudioThresholdDB es
+	// el nivel bajo el cual hay silencio, AudioMinMS el audio sostenido que da por iniciado
+	// el directo y AudioMaxWaitMinutes el tope de espera (0 = sin límite).
+	ReelsEnabled        bool
+	AudioThresholdDB    int
+	AudioMinMS          int
+	AudioMaxWaitMinutes int
+	Sources             []URLSource
+	UpdatedAt           time.Time
 }
 
 // AutoVideoKbps es el bitrate que se usa recodificando con VideoKbps en 0: el que YouTube
@@ -79,6 +86,13 @@ func (d *DB) URLSourceSettings(ctx context.Context) (*URLSourceSettings, error) 
 		return nil, fmt.Errorf("leer el video de la fuente por URL: %w", err)
 	}
 	s.Transcode = recodificar == 1
+	var reels int
+	if err := d.ex.QueryRowContext(ctx,
+		`SELECT enabled, threshold_db, min_ms, max_wait_minutes FROM url_source_reels WHERE id = 1`).
+		Scan(&reels, &s.AudioThresholdDB, &s.AudioMinMS, &s.AudioMaxWaitMinutes); err != nil {
+		return nil, fmt.Errorf("leer los reels de la fuente por URL: %w", err)
+	}
+	s.ReelsEnabled = reels == 1
 	rows, err := d.ex.QueryContext(ctx, `SELECT name, url FROM url_sources ORDER BY position, id`)
 	if err != nil {
 		return nil, fmt.Errorf("leer las fuentes: %w", err)
@@ -114,6 +128,14 @@ func (d *DB) SaveURLSourceSettings(ctx context.Context, s URLSourceSettings) (*U
 		return nil, invalidInput("el bitrate de video debe estar entre 500 y 51000 kbps, o en 0 para automático")
 	case s.KeyframeSeconds < 1 || s.KeyframeSeconds > 4:
 		return nil, invalidInput("los fotogramas clave deben ir cada 1 a 4 segundos")
+	case s.AudioThresholdDB < -90 || s.AudioThresholdDB > -10:
+		return nil, invalidInput("el umbral de audio debe estar entre -90 y -10 dB")
+	case s.AudioMinMS < 500 || s.AudioMinMS > 10000:
+		return nil, invalidInput("el audio sostenido debe durar entre 500 y 10000 ms")
+	case s.AudioMaxWaitMinutes < 0 || s.AudioMaxWaitMinutes > 60:
+		return nil, invalidInput("la espera máxima del audio debe estar entre 0 y 60 minutos, o en 0 para no limitarla")
+	case s.ReelsEnabled && s.WaitMinutes == 0:
+		return nil, invalidInput("los reels de espera necesitan una espera al iniciar mayor que 0")
 	case len(s.Sources) > MaxURLSources:
 		return nil, invalidInput(fmt.Sprintf("caben como máximo %d fuentes", MaxURLSources))
 	}
@@ -144,6 +166,11 @@ func (d *DB) SaveURLSourceSettings(ctx context.Context, s URLSourceSettings) (*U
 			`UPDATE url_source_video SET transcode = ?, video_kbps = ?, keyframe_seconds = ? WHERE id = 1`,
 			boolToInt(s.Transcode), s.VideoKbps, s.KeyframeSeconds); err != nil {
 			return fmt.Errorf("guardar el video de la fuente por URL: %w", err)
+		}
+		if _, err := tx.ex.ExecContext(ctx,
+			`UPDATE url_source_reels SET enabled = ?, threshold_db = ?, min_ms = ?, max_wait_minutes = ? WHERE id = 1`,
+			boolToInt(s.ReelsEnabled), s.AudioThresholdDB, s.AudioMinMS, s.AudioMaxWaitMinutes); err != nil {
+			return fmt.Errorf("guardar los reels de la fuente por URL: %w", err)
 		}
 		if _, err := tx.ex.ExecContext(ctx, `DELETE FROM url_sources`); err != nil {
 			return fmt.Errorf("guardar las fuentes: %w", err)
