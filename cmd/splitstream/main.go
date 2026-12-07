@@ -540,7 +540,7 @@ func run(ctx context.Context, out io.Writer) error {
 	// Fuente por URL: el supervisor que va a buscar el video con ffmpeg (y yt-dlp para
 	// YouTube) en vez de esperar a OBS. Sus eventos van al mismo registro que los del
 	// motor, así que llegan al panel y a los webhooks sin más.
-	if err := os.MkdirAll(cfg.ReelsDir, 0o755); err != nil {
+	if err := os.MkdirAll(cfg.ReelsDir, 0o750); err != nil {
 		logger.Error("no se pudo crear la carpeta de reels", "dir", cfg.ReelsDir, "err", err)
 	}
 	ffmpeg := pull.FFmpeg{Path: cfg.FFmpegPath, Encoder: cfg.FFmpegEncoder}
