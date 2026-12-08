@@ -64,6 +64,8 @@ type destinationCreate struct {
 	RTMPURL  string `json:"rtmp_url"`
 	Key      string `json:"key"`
 	Enabled  bool   `json:"enabled"`
+	// ConnectOn: start (por defecto) o audio. Vacío equivale a start.
+	ConnectOn string `json:"connect_on"`
 }
 
 // destinationPatch usa punteros para distinguir "no lo mandaron" de "lo mandaron vacío".
@@ -74,6 +76,8 @@ type destinationPatch struct {
 	RTMPURL  *string `json:"rtmp_url"`
 	Key      *string `json:"key"`
 	Enabled  *bool   `json:"enabled"`
+	// ConnectOn: start o audio; nil no lo toca.
+	ConnectOn *string `json:"connect_on"`
 	// AccountID es json.RawMessage y no *int64 porque hay que distinguir TRES casos: el
 	// campo ausente (no tocar el enlace), `null` (desvincular) y un número (vincular). Un
 	// *int64 solo distingue dos.
@@ -179,11 +183,12 @@ func (s *Server) handleCreateDestination(w http.ResponseWriter, r *http.Request)
 	}
 
 	d, err := s.db.CreateDestination(r.Context(), s.cipher, store.NewDestination{
-		Name:     in.Name,
-		Platform: store.Platform(in.Platform),
-		RTMPURL:  in.RTMPURL,
-		Key:      crypto.Secret(in.Key),
-		Enabled:  in.Enabled,
+		Name:      in.Name,
+		Platform:  store.Platform(in.Platform),
+		RTMPURL:   in.RTMPURL,
+		Key:       crypto.Secret(in.Key),
+		Enabled:   in.Enabled,
+		ConnectOn: store.ConnectOn(in.ConnectOn),
 	})
 	if err != nil {
 		s.writeStoreError(w, err)
@@ -253,6 +258,11 @@ func (s *Server) handlePatchDestination(w http.ResponseWriter, r *http.Request) 
 	if in.Key != nil {
 		k := crypto.Secret(*in.Key)
 		patch.Key = &k
+	}
+
+	if in.ConnectOn != nil {
+		c := store.ConnectOn(*in.ConnectOn)
+		patch.ConnectOn = &c
 	}
 
 	d, err := s.db.UpdateDestination(r.Context(), s.cipher, id, patch)
@@ -411,6 +421,12 @@ func (s *Server) applyHot(r *http.Request, d store.Destination) {
 		return
 	}
 	if s.sinks == nil {
+		return
+	}
+	// Con el audio del directo aún sin llegar, un destino «al audio» no conecta; si ya
+	// había un sink suyo (por una edición), se quita: lo conectará el motor al liberar.
+	if d.ConnectOn == store.ConnectOnAudio && s.engine.Session().AudioPending {
+		s.engine.RemoveSink(d.ID)
 		return
 	}
 

@@ -496,3 +496,61 @@ func eventosDeClase(t *testing.T, db *store.DB, kind string) []store.Event {
 	}
 	return out
 }
+
+func TestDestinoConnectOn(t *testing.T) {
+	db, c := bootstrapped(t)
+	ctx := context.Background()
+
+	a, err := db.CreateDestination(ctx, c, newDest("A"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ConnectOn != store.ConnectOnStart {
+		t.Errorf("sin ConnectOn debe ser start, es %q", a.ConnectOn)
+	}
+	nd := newDest("B")
+	nd.ConnectOn = store.ConnectOnAudio
+	b, err := db.CreateDestination(ctx, c, nd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.ConnectOn != store.ConnectOnAudio {
+		t.Errorf("crear con audio: es %q", b.ConnectOn)
+	}
+	got, err := db.DestinationByID(ctx, b.ID)
+	if err != nil || got.ConnectOn != store.ConnectOnAudio {
+		t.Errorf("DestinationByID = %+v, %v", got, err)
+	}
+	lista, err := db.ListDestinations(ctx)
+	if err != nil || len(lista) != 2 || lista[0].ConnectOn != store.ConnectOnStart || lista[1].ConnectOn != store.ConnectOnAudio {
+		t.Errorf("ListDestinations = %+v, %v", lista, err)
+	}
+
+	inicio := store.ConnectOnStart
+	got, err = db.UpdateDestination(ctx, c, b.ID, store.DestinationPatch{ConnectOn: &inicio})
+	if err != nil || got.ConnectOn != store.ConnectOnStart {
+		t.Errorf("patch a start = %+v, %v", got, err)
+	}
+	luego := store.ConnectOn("luego")
+	if _, err := db.UpdateDestination(ctx, c, b.ID, store.DestinationPatch{ConnectOn: &luego}); !errors.Is(err, store.ErrInvalidInput) {
+		t.Errorf("patch inválido: err = %v", err)
+	}
+	nd = newDest("C")
+	nd.ConnectOn = "luego"
+	if _, err := db.CreateDestination(ctx, c, nd); !errors.Is(err, store.ErrInvalidInput) {
+		t.Errorf("crear inválido: err = %v", err)
+	}
+
+	audio := store.ConnectOnAudio
+	if _, err := db.UpdateDestination(ctx, c, a.ID, store.DestinationPatch{ConnectOn: &audio}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteDestination(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.SQL().QueryRowContext(ctx,
+		`SELECT count(*) FROM destination_connect WHERE destination_id = ?`, a.ID).Scan(&n); err != nil || n != 0 {
+		t.Errorf("la fila de destination_connect debe borrarse en cascada: n=%d err=%v", n, err)
+	}
+}

@@ -399,12 +399,26 @@ func run(ctx context.Context, out io.Writer) error {
 	// Los destinos y, si está encendida, la grabación: un sink más de la misma sesión.
 	// Un fallo construyendo la grabación no puede impedir la sesión: se registra y se
 	// sigue sin grabar.
-	engine.SetSinkProvider(func(sessionID int64) ([]*relay.Sink, error) {
-		sinks, err := factory.BuildEnabled(ctx)
+	engine.SetSinkProvider(func(req relay.SinkRequest) ([]*relay.Sink, error) {
+		var keep func(store.Destination) bool
+		switch req.Phase {
+		case relay.PhaseBeforeAudio:
+			keep = func(d store.Destination) bool { return d.ConnectOn == store.ConnectOnStart }
+		case relay.PhaseAtAudio:
+			keep = func(d store.Destination) bool { return d.ConnectOn == store.ConnectOnAudio }
+		}
+		sinks, err := factory.BuildEnabledWhere(ctx, keep)
 		if err != nil {
 			return nil, err
 		}
-		rec, err := factory.BuildRecorder(ctx, sessionID)
+		// La grabación va en PhaseAll, en BeforeAudio si no se difiere, y en AtAudio si sí.
+		grabar := req.Phase == relay.PhaseAll ||
+			(req.Phase == relay.PhaseBeforeAudio && !req.RecordAtAudio) ||
+			(req.Phase == relay.PhaseAtAudio && req.RecordAtAudio)
+		if !grabar {
+			return sinks, nil
+		}
+		rec, err := factory.BuildRecorder(ctx, req.SessionID)
 		if err != nil {
 			logger.Error("no se pudo construir la grabación", "err", err)
 			return sinks, nil
@@ -526,11 +540,16 @@ func run(ctx context.Context, out io.Writer) error {
 	// Fuente por URL: el supervisor que va a buscar el video con ffmpeg (y yt-dlp para
 	// YouTube) en vez de esperar a OBS. Sus eventos van al mismo registro que los del
 	// motor, así que llegan al panel y a los webhooks sin más.
+	if err := os.MkdirAll(cfg.ReelsDir, 0o750); err != nil {
+		logger.Error("no se pudo crear la carpeta de reels", "dir", cfg.ReelsDir, "err", err)
+	}
+	ffmpeg := pull.FFmpeg{Path: cfg.FFmpegPath, Encoder: cfg.FFmpegEncoder}
 	fuenteURL := pull.New(pull.Deps{
 		Engine:   engine,
 		Resolver: pull.YtDlp{Path: cfg.YtDlpPath},
-		Runner:   pull.FFmpeg{Path: cfg.FFmpegPath, Encoder: cfg.FFmpegEncoder},
+		Runner:   ffmpeg,
 		Logger:   logger,
+		HasAudio: func(path string) bool { return ffmpeg.HasAudio(sinkCtx, path) },
 		Events: func(level, kind, msg string) {
 			ev := store.Event{Level: store.Level(level), Kind: kind, Message: msg}
 			if id := engine.SessionID(); id != 0 {
@@ -559,6 +578,7 @@ func run(ctx context.Context, out io.Writer) error {
 		URLSourceTools:   herramientasURL,
 		URLSourceEncoder: cfg.FFmpegEncoder,
 		RecordingsDir:    cfg.RecordingsDir,
+		ReelsDir:         cfg.ReelsDir,
 		Webhooks:         webhooks,
 		MasterKey:        cfg.MasterKey,
 		RTMPAddr:         cfg.RTMPAddr,

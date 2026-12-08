@@ -43,6 +43,12 @@ const servidor = ref('')
 const clave = ref('')
 const verClave = ref(false)
 const habilitado = ref(true)
+// Cuándo conecta: «start» con la sesión, «audio» cuando la fuente por URL ya tiene audio.
+const conectarEn = ref('start')
+const opcionesConectar = computed(() => [
+  { label: t('dialogo_destino.conectar_inicio'), value: 'start' },
+  { label: t('dialogo_destino.conectar_audio'), value: 'audio' },
+])
 const guardando = ref(false)
 
 // Validación de campos obligatorios en el cliente: solo marca error al intentar guardar
@@ -190,6 +196,7 @@ watch(
       nombre.value = props.destino.name
       servidor.value = props.destino.rtmp_url
       habilitado.value = props.destino.enabled
+      conectarEn.value = props.destino.connect_on || 'start'
       clave.value = ''
       cuentaId.value = props.destino.account?.id ?? null
       paso.value = 2
@@ -199,6 +206,7 @@ watch(
       servidor.value = ''
       clave.value = ''
       habilitado.value = true
+      conectarEn.value = 'start'
       cuentaId.value = null
       paso.value = 1
     }
@@ -284,6 +292,7 @@ async function guardar() {
         platform: plataforma.value,
         rtmp_url: servidor.value,
         enabled: habilitado.value,
+        connect_on: conectarEn.value,
       }
       // Clave vacía significa "no la toques". Mandarla vacía la borraría, y el backend la
       // rechazaría con un error sobre un campo que el usuario ni tocó.
@@ -299,6 +308,7 @@ async function guardar() {
         rtmp_url: servidor.value,
         key: clave.value,
         enabled: habilitado.value,
+        connect_on: conectarEn.value,
       })
       id = creado.id
     }
@@ -568,6 +578,10 @@ async function guardar() {
         </template>
 
         <q-toggle v-model="habilitado" :label="t('dialogo_destino.retransmitir_toggle')" />
+
+        <q-select v-model="conectarEn" :options="opcionesConectar" emit-value map-options outlined
+                  :label="t('dialogo_destino.conectar_label')" :hint="t('dialogo_destino.conectar_ayuda')"
+                  :dropdown-icon="iDesplegar" />
 
         <!-- El error del backend, junto al formulario y anunciado a lectores de pantalla. -->
         <q-banner v-if="error" dense class="bg-red-10 text-red-2 rounded-borders" role="alert">

@@ -270,6 +270,7 @@ Everything is driven by environment variables:
 | `SPLITSTREAM_YOUTUBE_CHAT_BUDGET` | `6000` | Daily quota units after which YouTube chat pauses itself (see [`docs/youtube-credenciales.md`](docs/youtube-credenciales.md)) |
 | `SPLITSTREAM_YOUTUBE_QUOTA` | `10000` | Daily quota of the Google Cloud project; the real limit is set by Google, here it is only declared so that the panel can show it next to the spend in the chat quota bar |
 | `SPLITSTREAM_RECORDINGS_DIR` | `recordings/` next to the database | Where recording files are written |
+| `SPLITSTREAM_REELS_DIR` | `reels/` next to the database | Folder of waiting reels for the URL source (see [Waiting reels](#waiting-reels-for-the-url-source)) |
 | `SPLITSTREAM_FFMPEG` / `SPLITSTREAM_YTDLP` | `ffmpeg` / `yt-dlp` from `PATH` | Executables the URL source uses; set them if the service cannot find them |
 | `SPLITSTREAM_FFMPEG_ENCODER` | `libx264` | H.264 encoder used when the URL source re-encodes video. `h264_videotoolbox` (Mac hardware) barely uses CPU but does not hold the bitrate on still images |
 | `SPLITSTREAM_TLS_DOMAIN` | empty | With a value, built-in TLS with Let's Encrypt for that domain; the panel moves to `:443` |
@@ -364,6 +365,45 @@ What the browsers impose, and Splitstream cannot change:
 - **Pick orientation and quality before going live.** Changing them mid-stream stops it.
 - **Not a webcam plugged into the server**, and not WebRTC/WHIP: both would need a
   capture or transcoding stack inside the binary.
+
+### Waiting reels for the URL source
+
+When the URL source is armed before a live stream starts, it can play short videos
+("reels") on a loop until the live stream has audio, then switch to the live stream. Put
+the videos in the reels folder: `SPLITSTREAM_REELS_DIR`, by default `reels/` next to the
+database. With Homebrew that is `$(brew --prefix)/var/splitstream/reels`; with Docker it
+is `/data/reels`, inside the data volume (`splitstream-datos`). It is created on startup.
+Files ending in `.mp4`, `.mov`, `.m4v`, `.mkv` or `.webm` are played in name order,
+without subfolders; the folder is read again after each lap, so adding or removing files
+needs no restart. Vertical reels are fitted into the 16:9 frame over a blurred copy of
+themselves.
+
+- **Turn them on** in the URL source card (**Emit reels until the live stream has
+  audio**). The card shows the folder and how many videos it holds.
+- **Fixed format.** While reels are on, everything in the session (reels, the live stream
+  and the backup sources) is re-encoded to one format so the switch is seamless: 16:9 at
+  the chosen maximum resolution (1920x1080 for 1080), **30 fps** (a 60 fps live stream
+  goes out at 30), H.264 with the configured bitrate and keyframe interval, AAC 48 kHz
+  stereo at 160 kbps. Re-encoding turns itself on even if the switch is off, and costs CPU.
+- **Waiting time.** With reels on, "Wait on start" must be at least 1 minute (the panel
+  and the API enforce it), so the session stays open for the live stream to appear.
+- **When the audio starts.** The switch happens when the live stream's audio stays above
+  the **audio threshold** (default -50 dB) for the **sustained audio** time (default 2 s);
+  brief peaks are ignored. **Maximum without audio** (default 5 min, 0 = no limit)
+  switches to the live stream anyway if it never gets loud enough.
+- **When to turn reels off.** A live stream that opens with an intro with music already
+  counts as audio, so the reels would be cut right away: turn reels off for that stream.
+  Once the audio has started there is no going back to the reels.
+- **Connect, per destination.** Each destination has a **Connect** setting: **From the
+  start** (the default; it gets the reels and then the live stream) or **When audio
+  starts** (it connects only when the live stream's audio starts, so it never carries the
+  reels). With reels on it gets the programme from the start; without reels it joins at
+  the next keyframe after the audio is detected, so a few seconds of the start may be
+  lost. With **Maximum without audio** at 0 and a live stream that never reaches the
+  threshold, it never connects. It only applies to the URL source; OBS and the camera
+  connect everything at the start.
+- **Recording.** With reels on, the local recording starts when the audio starts: it
+  records the programme, not the reels.
 
 ---
 

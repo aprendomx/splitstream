@@ -281,6 +281,7 @@ Los cuerpos de petición y de respuesta, leídos de los tipos Go.
 | `rtmp_url` | string | no |
 | `key` | string | no |
 | `enabled` | bool | no |
+| `connect_on` | string | no |
 
 ### destinationDTO
 
@@ -293,6 +294,7 @@ Los cuerpos de petición y de respuesta, leídos de los tipos Go.
 | `key_mask` | string | no |
 | `enabled` | bool | no |
 | `sort_order` | int | no |
+| `connect_on` | string | no |
 | `logo_etag` | string | no |
 | `created_at` | time (RFC 3339) | no |
 | `updated_at` | time (RFC 3339) | no |
@@ -311,6 +313,7 @@ Los cuerpos de petición y de respuesta, leídos de los tipos Go.
 | `rtmp_url` | string | sí |
 | `key` | string | sí |
 | `enabled` | bool | sí |
+| `connect_on` | string | sí |
 | `account_id` | json (crudo) | sí |
 
 ### errorBody
@@ -605,6 +608,25 @@ Los cuerpos de petición y de respuesta, leídos de los tipos Go.
 | `name` | string | no |
 | `url` | string | no |
 
+### urlSourcePutRequest
+
+| Campo | Tipo | Opcional |
+| --- | --- | --- |
+| `stall_seconds` | int | no |
+| `end_grace_seconds` | int | no |
+| `wait_minutes` | int | no |
+| `poll_seconds` | int | no |
+| `return_to_primary` | bool | no |
+| `max_height` | int | no |
+| `transcode` | bool | no |
+| `video_kbps` | int | no |
+| `keyframe_seconds` | int | no |
+| `reels_enabled` | bool | sí |
+| `audio_threshold_db` | int | sí |
+| `audio_min_ms` | int | sí |
+| `audio_max_wait_minutes` | int | sí |
+| `sources` | []urlSourceItemDTO | no |
+
 ### urlSourceRunDTO
 
 | Campo | Tipo | Opcional |
@@ -615,6 +637,9 @@ Los cuerpos de petición y de respuesta, leídos de los tipos Go.
 | `wait_until` | time (RFC 3339) | sí |
 | `switches` | int | no |
 | `sources` | []urlSourceStateDTO | no |
+| `reel` | string | no |
+| `awaiting_audio` | bool | no |
+| `audio_pending` | bool | no |
 
 ### urlSourceSettingsDTO
 
@@ -629,6 +654,10 @@ Los cuerpos de petición y de respuesta, leídos de los tipos Go.
 | `transcode` | bool | no |
 | `video_kbps` | int | no |
 | `keyframe_seconds` | int | no |
+| `reels_enabled` | bool | no |
+| `audio_threshold_db` | int | no |
+| `audio_min_ms` | int | no |
+| `audio_max_wait_minutes` | int | no |
 | `sources` | []urlSourceItemDTO | no |
 
 ### urlSourceStartRequest
@@ -659,6 +688,8 @@ Los cuerpos de petición y de respuesta, leídos de los tipos Go.
 | `yt_dlp` | bool | no |
 | `encoder` | string | no |
 | `auto_video_kbps` | int | no |
+| `reels_dir` | string | no |
+| `reels_count` | int | no |
 
 ### webhookCreate
 

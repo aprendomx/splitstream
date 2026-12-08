@@ -268,7 +268,7 @@ func TestEngineRestartsSinksBetweenSessions(t *testing.T) {
 
 	var pubs []*fakePublisher
 	var mu sync.Mutex
-	e.SetSinkProvider(func(int64) ([]*Sink, error) {
+	e.SetSinkProvider(func(SinkRequest) ([]*Sink, error) {
 		p := &fakePublisher{}
 		mu.Lock()
 		pubs = append(pubs, p)
@@ -532,7 +532,7 @@ func TestEngineAddSinkStartsIt(t *testing.T) {
 	defer h.Close()
 	e := NewEngine(EngineConfig{Hub: h, Store: &fakeStore{}, BaseContext: context.Background()})
 	e.SetValidator(func(string, string) error { return nil })
-	e.SetSinkProvider(func(int64) ([]*Sink, error) { return nil, nil })
+	e.SetSinkProvider(func(SinkRequest) ([]*Sink, error) { return nil, nil })
 
 	if err := e.OnPublishStart("live", "ok"); err != nil {
 		t.Fatalf("OnPublishStart: %v", err)
@@ -568,7 +568,7 @@ func TestEngineAddSinkSurvivesTheRequestThatCreatedIt(t *testing.T) {
 	defer h.Close()
 	e := NewEngine(EngineConfig{Hub: h, Store: &fakeStore{}, BaseContext: context.Background()})
 	e.SetValidator(func(string, string) error { return nil })
-	e.SetSinkProvider(func(int64) ([]*Sink, error) { return nil, nil })
+	e.SetSinkProvider(func(SinkRequest) ([]*Sink, error) { return nil, nil })
 
 	if err := e.OnPublishStart("live", "ok"); err != nil {
 		t.Fatalf("OnPublishStart: %v", err)
@@ -596,7 +596,7 @@ func TestEngineRemoveSinkStopsIt(t *testing.T) {
 	defer h.Close()
 	e := NewEngine(EngineConfig{Hub: h, Store: &fakeStore{}, BaseContext: context.Background()})
 	e.SetValidator(func(string, string) error { return nil })
-	e.SetSinkProvider(func(int64) ([]*Sink, error) { return nil, nil })
+	e.SetSinkProvider(func(SinkRequest) ([]*Sink, error) { return nil, nil })
 
 	if err := e.OnPublishStart("live", "ok"); err != nil {
 		t.Fatalf("OnPublishStart: %v", err)
@@ -629,8 +629,8 @@ func TestEngineSinkProviderReceivesTheSessionID(t *testing.T) {
 	e.SetValidator(func(string, string) error { return nil })
 
 	var recibido int64
-	e.SetSinkProvider(func(sessionID int64) ([]*Sink, error) {
-		recibido = sessionID
+	e.SetSinkProvider(func(r SinkRequest) ([]*Sink, error) {
+		recibido = r.SessionID
 		return nil, nil
 	})
 	if err := e.OnPublishStart("live", "k"); err != nil {
@@ -659,7 +659,7 @@ func TestEngineStartLocalSessionSkipsTheValidator(t *testing.T) {
 	e := NewEngine(EngineConfig{Hub: h, Store: st})
 	e.SetValidator(func(string, string) error { return errors.New("nadie pasa por aquí") })
 	var provisto int64
-	e.SetSinkProvider(func(id int64) ([]*Sink, error) { provisto = id; return nil, nil })
+	e.SetSinkProvider(func(r SinkRequest) ([]*Sink, error) { provisto = r.SessionID; return nil, nil })
 
 	if err := e.StartLocalSession(); err != nil {
 		t.Fatalf("StartLocalSession: %v", err)
@@ -721,5 +721,223 @@ func TestEngineLocalAndRTMPSessionsExcludeEachOther(t *testing.T) {
 	if err := e.StartLocalSession(); err != nil {
 		t.Fatalf("StartLocalSession tras cerrar la RTMP: %v", err)
 	}
+	e.OnPublishEnd()
+}
+
+// peticionesFalsas anota cada SinkRequest que el motor le hace al provider y devuelve un
+// sink por llamada, para poder ver qué se añadió al hub.
+type peticionesFalsas struct {
+	mu   sync.Mutex
+	reqs []SinkRequest
+}
+
+func (p *peticionesFalsas) provider(r SinkRequest) ([]*Sink, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.reqs = append(p.reqs, r)
+	return []*Sink{NewSink(SinkConfig{ID: int64(100 + len(p.reqs)), Name: "d", Pub: &fakePublisher{}})}, nil
+}
+
+func (p *peticionesFalsas) fases() []SinkPhase {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []SinkPhase
+	for _, r := range p.reqs {
+		out = append(out, r.Phase)
+	}
+	return out
+}
+
+func motorConPeticiones(t *testing.T) (*Engine, *peticionesFalsas, *fakeStore) {
+	t.Helper()
+	st := &fakeStore{}
+	h := NewHub(nil)
+	t.Cleanup(h.Close)
+	e := NewEngine(EngineConfig{Hub: h, Store: st, BaseContext: context.Background()})
+	e.SetValidator(func(string, string) error { return nil })
+	p := &peticionesFalsas{}
+	e.SetSinkProvider(p.provider)
+	return e, p, st
+}
+
+func TestSesionURLConEsperaDeAudio(t *testing.T) {
+	e, p, st := motorConPeticiones(t)
+
+	if err := e.StartURLSession(URLSessionOpts{HoldForAudio: true, RecordAtAudio: true}); err != nil {
+		t.Fatalf("StartURLSession: %v", err)
+	}
+	defer e.OnPublishEnd()
+
+	if got := p.fases(); len(got) != 1 || got[0] != PhaseBeforeAudio {
+		t.Fatalf("fases tras arrancar = %v, quería [PhaseBeforeAudio]", got)
+	}
+	p.mu.Lock()
+	primera := p.reqs[0]
+	p.mu.Unlock()
+	if !primera.RecordAtAudio || primera.SessionID != e.SessionID() {
+		t.Errorf("petición = %+v", primera)
+	}
+	if ses := e.Session(); !ses.AudioPending || !ses.RecordAtAudio {
+		t.Fatalf("Session() = %+v, quería AudioPending y RecordAtAudio", ses)
+	}
+
+	e.ReleaseAudio()
+	if got := p.fases(); len(got) != 2 || got[1] != PhaseAtAudio {
+		t.Fatalf("fases tras liberar = %v, quería [BeforeAudio AtAudio]", got)
+	}
+	if ses := e.Session(); ses.AudioPending {
+		t.Error("AudioPending sigue puesto tras ReleaseAudio")
+	}
+	if n := len(e.Snapshot()); n != 2 {
+		t.Errorf("sinks en el hub = %d, quería 2", n)
+	}
+	st.mu.Lock()
+	var eventos int
+	for _, ev := range st.events {
+		if ev.Kind == "audio_release" {
+			eventos++
+		}
+	}
+	st.mu.Unlock()
+	if eventos != 1 {
+		t.Errorf("eventos audio_release = %d, quería 1", eventos)
+	}
+
+	e.ReleaseAudio()
+	if got := p.fases(); len(got) != 2 {
+		t.Errorf("el segundo ReleaseAudio pidió sinks: %v", got)
+	}
+}
+
+func TestSesionSinEsperaPideTodo(t *testing.T) {
+	e, p, _ := motorConPeticiones(t)
+
+	if err := e.StartLocalSession(); err != nil {
+		t.Fatal(err)
+	}
+	e.ReleaseAudio()
+	e.OnPublishEnd()
+	if err := e.OnPublishStart("live", "k"); err != nil {
+		t.Fatal(err)
+	}
+	e.OnPublishEnd()
+	if err := e.StartURLSession(URLSessionOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if e.Session().AudioPending {
+		t.Error("AudioPending sin HoldForAudio")
+	}
+	e.ReleaseAudio()
+	e.OnPublishEnd()
+
+	got := p.fases()
+	if len(got) != 3 {
+		t.Fatalf("fases = %v, quería 3 peticiones", got)
+	}
+	for _, f := range got {
+		if f != PhaseAll {
+			t.Errorf("fases = %v, todas debían ser PhaseAll", got)
+		}
+	}
+}
+
+// Un ReleaseAudio que llega cuando la sesión ya terminó no debe añadir nada, ni siquiera
+// si el provider tarda y la sesión acaba mientras construye los sinks.
+func TestReleaseAudioTrasFinDeSesionNoAnade(t *testing.T) {
+	e, _, _ := motorConPeticiones(t)
+	var descartado *Sink
+	entra := make(chan struct{})
+	sigue := make(chan struct{})
+	e.SetSinkProvider(func(r SinkRequest) ([]*Sink, error) {
+		if r.Phase == PhaseAtAudio {
+			close(entra)
+			<-sigue
+		}
+		descartado = NewSink(SinkConfig{ID: 7, Name: "d", Pub: &fakePublisher{}})
+		return []*Sink{descartado}, nil
+	})
+
+	if err := e.StartURLSession(URLSessionOpts{HoldForAudio: true}); err != nil {
+		t.Fatal(err)
+	}
+	hecho := make(chan struct{})
+	go func() { e.ReleaseAudio(); close(hecho) }()
+	<-entra
+	e.OnPublishEnd()
+	close(sigue)
+	<-hecho
+
+	if n := len(e.Snapshot()); n != 0 {
+		t.Errorf("sinks en el hub tras terminar la sesión = %d, quería 0", n)
+	}
+	select {
+	case <-descartado.quit:
+	default:
+		t.Error("el sink descartado no se paró")
+	}
+	e.ReleaseAudio() // sin sesión: no hace nada ni se cuelga
+}
+
+// publisherAtascado se queda en Connect hasta que el test lo suelta, sin atender al
+// contexto: simula un sink viejo cuyo Stop tarda (una escritura RTMP colgada).
+type publisherAtascado struct {
+	fakePublisher
+	suelta chan struct{}
+	// entro se cierra al entrar en Connect: el sink ya está atascado dentro.
+	entro     chan struct{}
+	entroOnce sync.Once
+}
+
+func (p *publisherAtascado) Connect(ctx context.Context) error {
+	p.entroOnce.Do(func() { close(p.entro) })
+	<-p.suelta
+	return p.fakePublisher.Connect(ctx)
+}
+
+// Con un destino del mismo id aún parándose, ReleaseAudio espera en hub.Add, pero eso no
+// puede congelar al motor: OnMessage y Session() siguen respondiendo.
+func TestReleaseAudioNoRetieneElMutexConUnStopLento(t *testing.T) {
+	e, _, _ := motorConPeticiones(t)
+	viejo := &publisherAtascado{suelta: make(chan struct{}), entro: make(chan struct{})}
+	e.SetSinkProvider(func(r SinkRequest) ([]*Sink, error) {
+		if r.Phase == PhaseBeforeAudio {
+			return []*Sink{NewSink(SinkConfig{ID: 9, Name: "viejo", Pub: viejo})}, nil
+		}
+		return []*Sink{NewSink(SinkConfig{ID: 9, Name: "nuevo", Pub: &fakePublisher{}})}, nil
+	})
+	if err := e.StartURLSession(URLSessionOpts{HoldForAudio: true}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return len(e.Snapshot()) == 1 }, "el sink viejo en el hub")
+
+	// El sink viejo ya está dentro de Connect: el Stop de hub.Add no puede terminar hasta
+	// que se suelte.
+	select {
+	case <-viejo.entro:
+	case <-time.After(2 * time.Second):
+		t.Fatal("el sink viejo no llegó a Connect")
+	}
+	hecho := make(chan struct{})
+	go func() { e.ReleaseAudio(); close(hecho) }()
+
+	vivo := make(chan struct{})
+	go func() {
+		e.OnMessage(&Message{Kind: KindAudio, Payload: []byte{0xAF, 0x01}})
+		_ = e.Session()
+		close(vivo)
+	}()
+	select {
+	case <-vivo:
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnMessage/Session() bloqueados mientras ReleaseAudio esperaba un Stop lento")
+	}
+	select {
+	case <-hecho:
+		t.Fatal("ReleaseAudio terminó antes de soltar el Stop: la prueba no ejerce el caso")
+	default:
+	}
+
+	close(viejo.suelta)
+	<-hecho
 	e.OnPublishEnd()
 }

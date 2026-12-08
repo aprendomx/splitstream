@@ -129,7 +129,8 @@ func (s *Server) handlePatchRecordingSettings(w http.ResponseWriter, r *http.Req
 	if s.liveSession() {
 		switch {
 		// Encender, o rearmar una grabación que está encendida pero no corre.
-		case st.Enabled && s.recorder != nil && !s.grabacionEnMarcha():
+		// Con la grabación diferida al audio, la arrancará el motor al liberarlo.
+		case st.Enabled && s.recorder != nil && !s.grabacionEnMarcha() && !s.grabacionEnEspera():
 			sink, err := s.recorder.BuildRecorder(ctx, s.engine.Session().ID)
 			if err != nil {
 				s.logger.Error("no se pudo arrancar la grabación en caliente", "err", err)
@@ -251,4 +252,10 @@ func (s *Server) handleDeleteRecording(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// grabacionEnEspera dice si la sesión difiere la grabación hasta que llegue el audio.
+func (s *Server) grabacionEnEspera() bool {
+	ses := s.engine.Session()
+	return ses.AudioPending && ses.RecordAtAudio
 }

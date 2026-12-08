@@ -129,6 +129,8 @@ type Config struct {
 	URLSourceTools URLSourceTools
 	// URLSourceEncoder es el codificador H.264 de la recodificación, para enseñarlo.
 	URLSourceEncoder string
+	// ReelsDir es la carpeta de los reels de espera de la fuente por URL.
+	ReelsDir string
 	// RecordingsDir es el directorio raíz de las grabaciones: de ahí sale lo que enseña
 	// GET /api/recording/settings y lo que sirve la descarga.
 	RecordingsDir string
@@ -265,6 +267,7 @@ type Server struct {
 	cancelCameras context.CancelFunc
 	// urlSource y urlTools son la fuente por URL (urlsource.go).
 	urlSource  URLSourceController
+	reelsDir   string
 	urlTools   URLSourceTools
 	urlEncoder string
 }
@@ -312,6 +315,7 @@ func New(cfg Config) (*Server, error) {
 		urlSource:     cfg.URLSource,
 		urlTools:      cfg.URLSourceTools,
 		urlEncoder:    cfg.URLSourceEncoder,
+		reelsDir:      cfg.ReelsDir,
 	}
 	if _, puerto, err := net.SplitHostPort(cfg.RTMPAddr); err == nil {
 		s.rtmpPort = puerto

@@ -24,6 +24,8 @@ const panel = usePanel()
 const reducido = window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
 const dialogo = ref(false)
+// La fuente por URL tiene un directo abierto pero aún sin audio: los destinos «al iniciar el audio» esperan.
+const esperandoAudio = ref(false)
 const editando = ref(null)
 const rotando = ref(false)
 // Copia local para el arrastre.
@@ -448,7 +450,7 @@ async function rotarClave() {
     <VistaPrevia v-if="verPrevia" @cerrar="cerrarPrevia" />
     <Chat v-if="verChat" @cerrar="verChat = false" />
 
-    <FuenteURL />
+    <FuenteURL @esperando-audio="esperandoAudio = $event" />
 
     <TituloEnVivo />
 
@@ -507,6 +509,7 @@ async function rotarClave() {
         <TarjetaDestino
           :destino="element"
           :hay-sesion="panel.haySesion"
+          :esperando-audio="esperandoAudio"
           @editar="abrirEdicion(element)"
           @alternar="alternar(element)"
           @borrar="borrar(element)"

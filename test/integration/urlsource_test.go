@@ -4,9 +4,11 @@ package integration
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -15,8 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aprendomx/splitstream/internal/crypto"
 	"github.com/aprendomx/splitstream/internal/pull"
 	"github.com/aprendomx/splitstream/internal/relay"
+	"github.com/aprendomx/splitstream/internal/rtmpio"
 	"github.com/aprendomx/splitstream/internal/sinks"
 	"github.com/aprendomx/splitstream/internal/store"
 )
@@ -76,7 +80,8 @@ func TestURLSourceFailoverEndToEnd(t *testing.T) {
 	hub := relay.NewHub(nil)
 	defer hub.Close()
 	engine := relay.NewEngine(relay.EngineConfig{Hub: hub, Store: adapter{db}})
-	engine.SetSinkProvider(func(sessionID int64) ([]*relay.Sink, error) {
+	engine.SetSinkProvider(func(req relay.SinkRequest) ([]*relay.Sink, error) {
+		sessionID := req.SessionID
 		rec, err := factory.BuildRecorder(ctx, sessionID)
 		if err != nil || rec == nil {
 			t.Errorf("BuildRecorder: %v", err)
@@ -198,7 +203,8 @@ func TestURLSourceTranscodeEndToEnd(t *testing.T) {
 	hub := relay.NewHub(nil)
 	defer hub.Close()
 	engine := relay.NewEngine(relay.EngineConfig{Hub: hub, Store: adapter{db}})
-	engine.SetSinkProvider(func(sessionID int64) ([]*relay.Sink, error) {
+	engine.SetSinkProvider(func(req relay.SinkRequest) ([]*relay.Sink, error) {
+		sessionID := req.SessionID
 		rec, err := factory.BuildRecorder(ctx, sessionID)
 		if err != nil || rec == nil {
 			t.Errorf("BuildRecorder: %v", err)
@@ -396,7 +402,8 @@ func TestURLSourceStallEndToEnd(t *testing.T) {
 	hub := relay.NewHub(nil)
 	defer hub.Close()
 	engine := relay.NewEngine(relay.EngineConfig{Hub: hub, Store: adapter{db}})
-	engine.SetSinkProvider(func(sessionID int64) ([]*relay.Sink, error) {
+	engine.SetSinkProvider(func(req relay.SinkRequest) ([]*relay.Sink, error) {
+		sessionID := req.SessionID
 		rec, err := factory.BuildRecorder(ctx, sessionID)
 		if err != nil || rec == nil {
 			return nil, err
@@ -461,4 +468,279 @@ func (f flushWriter) Write(p []byte) (int, error) {
 		fl.Flush()
 	}
 	return n, err
+}
+
+// capturaRTMP lee con ffmpeg un stream de un sink de pruebas, reintentando hasta que
+// aparezca, y lo guarda en archivo. La hora de llegada no se saca de aquí (ffmpeg tarda en
+// sondear antes de escribir nada) sino de los contadores del hub.
+type capturaRTMP struct {
+	archivo string
+	done    chan struct{}
+}
+
+func capturarRTMP(ctx context.Context, url, archivo string) *capturaRTMP {
+	c := &capturaRTMP{archivo: archivo, done: make(chan struct{})}
+	go func() {
+		defer close(c.done)
+		for ctx.Err() == nil {
+			cmd := exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-rw_timeout", "15000000",
+				"-i", url, "-c", "copy", "-f", "flv", "-y", archivo)
+			if cmd.Run() == nil {
+				return // hubo stream y terminó: no se reintenta
+			}
+			if st, err := os.Stat(archivo); err == nil && st.Size() > 0 {
+				return
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(150 * time.Millisecond):
+			}
+		}
+	}()
+	return c
+}
+
+// primerEnvio apunta cuándo el hub vio por primera vez bytes enviados a cada destino.
+func primerEnvio(ctx context.Context, hub *relay.Hub) (get func(id int64) time.Time) {
+	var mu sync.Mutex
+	vistos := map[int64]time.Time{}
+	go func() {
+		for ctx.Err() == nil {
+			for id, m := range hub.Snapshot() {
+				if m.BytesSent > 0 {
+					mu.Lock()
+					if _, ok := vistos[id]; !ok {
+						vistos[id] = time.Now()
+					}
+					mu.Unlock()
+				}
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	return func(id int64) time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return vistos[id]
+	}
+}
+
+// lanzarDirectoSilencioYTono emite un HLS en vivo (a ritmo real, con -re) cuyo audio es
+// silencio los primeros silencio segundos y luego un tono. Un HLS ya completo no sirve:
+// ffmpeg lo leería de golpe y el audio «empezaría» al instante en tiempo de pared.
+// Vuelve cuando ya hay un primer segmento.
+func lanzarDirectoSilencioYTono(t *testing.T, ctx context.Context, dir string, silencio, total int) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-re",
+		"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000,volume=0:enable='lt(t,"+strconv.Itoa(silencio)+")'",
+		"-t", strconv.Itoa(total), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "30",
+		"-c:a", "aac", "-f", "hls", "-hls_time", "2", "-hls_playlist_type", "event", filepath.Join(dir, "index.m3u8"))
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("lanzar el directo: %v", err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	limite := time.Now().Add(15 * time.Second)
+	for time.Now().Before(limite) {
+		if b, err := os.ReadFile(filepath.Join(dir, "index.m3u8")); err == nil && strings.Contains(string(b), ".ts") {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("el directo de prueba no produjo segmentos")
+}
+
+// ffprobeLineas devuelve las líneas CSV que ffprobe da para las opciones dadas.
+func ffprobeLineas(t *testing.T, ctx context.Context, args ...string) []string {
+	t.Helper()
+	out, err := exec.CommandContext(ctx, "ffprobe", append([]string{"-v", "error"}, args...)...).Output()
+	if err != nil {
+		t.Fatalf("ffprobe %v: %v", args, err)
+	}
+	var ls []string
+	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if l = strings.Trim(strings.TrimSpace(l), ","); l != "" {
+			ls = append(ls, l)
+		}
+	}
+	return ls
+}
+
+// TestURLSourceReelsEndToEnd: con un reel de espera y un directo HLS que tarda 6 s en
+// tener audio, el destino «Desde el inicio» recibe video enseguida (el reel y luego el
+// directo, con los timestamps siempre hacia delante y UNA sola resolución) y el destino
+// «Al iniciar el audio» no recibe nada hasta que el audio suena y entonces arranca en un
+// fotograma clave. Va contra los mediamtx de deploy/test-compose.yml.
+func TestURLSourceReelsEndToEnd(t *testing.T) {
+	requireTool(t, "ffmpeg")
+	requireTool(t, "ffprobe")
+	requireSink(t, "localhost:19351")
+	requireSink(t, "localhost:19352")
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	defer cancel()
+
+	// 1. Un reel vertical de 4 s con audio (el directo se lanza más abajo).
+	dir := t.TempDir()
+	reelsDir := filepath.Join(dir, "reels")
+	if err := os.MkdirAll(reelsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.CommandContext(ctx, "ffmpeg", "-v", "error",
+		"-f", "lavfi", "-i", "testsrc2=size=360x640:rate=25",
+		"-f", "lavfi", "-i", "sine=frequency=660:sample_rate=44100",
+		"-t", "4", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "25",
+		"-c:a", "aac", filepath.Join(reelsDir, "reel.mp4")).CombinedOutput(); err != nil {
+		t.Fatalf("generar el reel: %v\n%s", err, out)
+	}
+	srv := httptest.NewServer(http.FileServer(http.Dir(dir)))
+	defer srv.Close()
+
+	// 2. Motor con dos destinos RTMP: «start» (desde el inicio) y «audio» (al audio).
+	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { time.Sleep(300 * time.Millisecond); db.Close() }()
+	if err := db.Bootstrap(ctx, testCipher(t)); err != nil {
+		t.Fatal(err)
+	}
+	sufijo := time.Now().UnixNano()
+	claveStart, claveAudio := fmt.Sprintf("rs%d", sufijo), fmt.Sprintf("ra%d", sufijo)
+	nuevoSink := func(id int64, nombre, base, clave string) *relay.Sink {
+		return relay.NewSink(relay.SinkConfig{
+			ID: id, Name: nombre,
+			NewPub: func() (relay.Publisher, error) {
+				return rtmpio.NewPublisher(rtmpio.PublisherConfig{URL: base, StreamKey: crypto.Secret(clave)})
+			},
+		})
+	}
+	hub := relay.NewHub(nil)
+	defer hub.Close()
+	engine := relay.NewEngine(relay.EngineConfig{Hub: hub, Store: adapter{db}})
+	var fases []string
+	var fmu sync.Mutex
+	engine.SetSinkProvider(func(req relay.SinkRequest) ([]*relay.Sink, error) {
+		fmu.Lock()
+		fases = append(fases, fmt.Sprintf("%d", req.Phase))
+		fmu.Unlock()
+		var out []*relay.Sink
+		if req.Phase == relay.PhaseAll || req.Phase == relay.PhaseBeforeAudio {
+			out = append(out, nuevoSink(1, "start", sinkA, claveStart))
+		}
+		if req.Phase == relay.PhaseAll || req.Phase == relay.PhaseAtAudio {
+			out = append(out, nuevoSink(2, "audio", sinkB, claveAudio))
+		}
+		return out, nil
+	})
+
+	// 3. Lectores de cada destino, que esperan a que aparezca el stream.
+	envio := primerEnvio(ctx, hub)
+	capStart := capturarRTMP(ctx, sinkA+"/"+claveStart, filepath.Join(t.TempDir(), "start.flv"))
+	capAudio := capturarRTMP(ctx, sinkB+"/"+claveAudio, filepath.Join(t.TempDir(), "audio.flv"))
+
+	// 4. Supervisor con ffmpeg de verdad, reels y formato fijo (480 de alto: rápido y distinto de los 640x360 del directo).
+	res := &hlsResolver{urls: map[string]string{"a": srv.URL + "/live/index.m3u8"}, opened: map[string]bool{}}
+	var mu sync.Mutex
+	var eventos []string
+	// El directo (6 s de silencio y luego tono) y el reloj de las comprobaciones arrancan juntos.
+	inicio := time.Now()
+	lanzarDirectoSilencioYTono(t, ctx, filepath.Join(dir, "live"), 6, 18)
+	sup := pull.New(pull.Deps{
+		Engine:   engine,
+		Resolver: res,
+		Runner:   openMarker{inner: pull.FFmpeg{Encoder: "libx264"}, res: res},
+		HasAudio: func(p string) bool { return pull.FFmpeg{}.HasAudio(ctx, p) },
+		Events: func(level, kind, msg string) {
+			mu.Lock()
+			eventos = append(eventos, fmt.Sprintf("+%.1fs %s: %s", time.Since(inicio).Seconds(), kind, msg))
+			mu.Unlock()
+		},
+	})
+	err = sup.Start(ctx, pull.Config{
+		Sources:      []pull.Source{{Name: "principal", URL: "a"}},
+		StallTimeout: 8 * time.Second, EndGrace: 3 * time.Second, PollInterval: 5 * time.Second,
+		Reels:  &pull.ReelsConfig{Dir: reelsDir},
+		Audio:  &pull.AudioWait{ThresholdDB: -50, Min: time.Second, MaxWait: 40 * time.Second},
+		Encode: &pull.Encode{Kbps: 800, KeyframeSeconds: 2, MaxHeight: 480, Fixed: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fin := time.Now().Add(90 * time.Second)
+	for sup.Running() && time.Now().Before(fin) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if sup.Running() {
+		sup.Stop()
+		mu.Lock()
+		defer mu.Unlock()
+		t.Fatalf("la sesión no terminó sola; eventos: %v", eventos)
+	}
+	time.Sleep(2 * time.Second) // que los lectores vacíen lo último
+	cancel()
+	<-capStart.done
+	<-capAudio.done
+	mu.Lock()
+	t.Logf("eventos:\n  %s", strings.Join(eventos, "\n  "))
+	mu.Unlock()
+	fmu.Lock()
+	t.Logf("fases pedidas al provider: %v", fases)
+	fmu.Unlock()
+
+	// 5. Cuándo empezó cada destino.
+	tStart, tAudio := envio(1), envio(2)
+	if tStart.IsZero() {
+		t.Fatal("el destino «desde el inicio» nunca recibió video")
+	}
+	if tAudio.IsZero() {
+		t.Fatal("el destino «al iniciar el audio» nunca recibió video")
+	}
+	t.Logf("start a +%.1fs, audio a +%.1fs", tStart.Sub(inicio).Seconds(), tAudio.Sub(inicio).Seconds())
+	if d := tAudio.Sub(inicio); d < 6*time.Second {
+		t.Errorf("el destino audio recibió a los %v, antes de que el directo tuviera audio (6 s de silencio)", d)
+	}
+	if tAudio.Sub(tStart) < 2*time.Second {
+		t.Errorf("el destino audio empezó solo %v después del start", tAudio.Sub(tStart))
+	}
+
+	// 6. El destino start: timestamps hacia delante y una sola resolución, que es la del
+	// formato fijo (aquí 480 de alto, no 1920x1080, para que el test sea rápido).
+	ctxP := context.Background()
+	prev := -1.0
+	for _, l := range ffprobeLineas(t, ctxP, "-select_streams", "v:0", "-show_entries", "packet=dts_time",
+		"-of", "csv=p=0", capStart.archivo) {
+		v, err := strconv.ParseFloat(l, 64)
+		if err != nil {
+			t.Fatalf("dts_time ilegible %q: %v", l, err)
+		}
+		if v < prev {
+			t.Fatalf("timestamp que retrocede en el destino start: %.3f tras %.3f", v, prev)
+		}
+		prev = v
+	}
+	w, h := pull.FixedSize(480)
+	vistos := map[string]bool{}
+	for _, l := range ffprobeLineas(t, ctxP, "-select_streams", "v:0", "-show_entries",
+		"frame=width,height", "-of", "csv=p=0", capStart.archivo) {
+		vistos[l] = true
+	}
+	if quiero := fmt.Sprintf("%d,%d", w, h); len(vistos) != 1 || !vistos[quiero] {
+		t.Errorf("resoluciones en el destino start: %v; quería solo %s", vistos, quiero)
+	}
+	if dur := ffprobeDuration(t, ctxP, capStart.archivo); dur < 10 {
+		t.Errorf("el destino start duró %.1f s: tenía que cubrir el reel y el directo", dur)
+	}
+
+	// 7. El destino audio arranca en un fotograma clave y decodifica limpio.
+	// El lector se engancha pronto (reintenta cada 150 ms), así que el primer paquete que
+	// guarda es el primero que mediamtx le sirve, no uno elegido por alineación: si el
+	// publisher no abriera en keyframe, aquí se vería.
+	banderas := ffprobeLineas(t, ctxP, "-select_streams", "v:0", "-show_entries", "packet=flags",
+		"-of", "csv=p=0", capAudio.archivo)
+	if len(banderas) == 0 || !strings.HasPrefix(banderas[0], "K") {
+		t.Errorf("el destino audio no empezó con un fotograma clave: %v", firstLines(strings.Join(banderas, "\n"), 3))
+	}
 }

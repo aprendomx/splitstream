@@ -9,7 +9,12 @@ import (
 )
 
 // flvWriter arma un FLV a mano para los tests: cabecera, tags y PreviousTagSize.
-type flvWriter struct{ w io.Writer }
+type flvWriter struct {
+	w io.Writer
+	// marca, si no es 0, se añade al final de cada frame de vídeo seguida del timestamp de
+	// entrada (4 bytes): así los tests reconocen de dónde viene cada frame.
+	marca byte
+}
 
 func newFLVWriter(w io.Writer) *flvWriter {
 	_, _ = w.Write([]byte{'F', 'L', 'V', 1, 0x05, 0, 0, 0, 9, 0, 0, 0, 0})
@@ -52,7 +57,11 @@ func (f *flvWriter) preamble() error {
 
 // frame escribe un frame de video (keyframe cada 30) y uno de audio en ts.
 func (f *flvWriter) frame(n int, ts uint32) error {
-	if err := f.tag(tagVideo, ts, flv.WrapVideo([]byte{0, 0, 0, 1, 0x65}, n%30 == 0)); err != nil {
+	nalu := []byte{0, 0, 0, 1, 0x65}
+	if f.marca != 0 {
+		nalu = append(nalu, f.marca, byte(ts>>24), byte(ts>>16), byte(ts>>8), byte(ts))
+	}
+	if err := f.tag(tagVideo, ts, flv.WrapVideo(nalu, n%30 == 0)); err != nil {
 		return err
 	}
 	return f.tag(tagAudio, ts, flv.WrapAudio([]byte{0x21, 0x10}))

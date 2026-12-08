@@ -102,11 +102,17 @@ func (f *Factory) Build(ctx context.Context, d store.Destination) (*relay.Sink, 
 }
 
 // BuildEnabled construye los sinks de todos los destinos habilitados.
+func (f *Factory) BuildEnabled(ctx context.Context) ([]*relay.Sink, error) {
+	return f.BuildEnabledWhere(ctx, nil)
+}
+
+// BuildEnabledWhere construye los sinks de los destinos habilitados que cumplen keep
+// (nil los acepta todos).
 //
 // Un destino roto se registra y se salta, no aborta la lista: con la política contraria una
 // URL mal pegada en un destino dejaría al usuario sin ninguna transmisión y sin entender
 // por qué.
-func (f *Factory) BuildEnabled(ctx context.Context) ([]*relay.Sink, error) {
+func (f *Factory) BuildEnabledWhere(ctx context.Context, keep func(store.Destination) bool) ([]*relay.Sink, error) {
 	dests, err := f.db.ListDestinations(ctx)
 	if err != nil {
 		return nil, err
@@ -114,7 +120,7 @@ func (f *Factory) BuildEnabled(ctx context.Context) ([]*relay.Sink, error) {
 
 	var out []*relay.Sink
 	for _, d := range dests {
-		if !d.Enabled {
+		if !d.Enabled || (keep != nil && !keep(d)) {
 			continue
 		}
 		s, err := f.Build(ctx, d)

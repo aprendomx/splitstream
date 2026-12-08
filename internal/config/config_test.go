@@ -713,3 +713,25 @@ func TestYouTubeChatBudgetAndQuota(t *testing.T) {
 		t.Error("el presupuesto del chat debería salir en el log")
 	}
 }
+
+func TestReelsDirPorDefecto(t *testing.T) {
+	cfg, err := config.LoadFrom(lookup(map[string]string{
+		"SPLITSTREAM_MASTER_KEY": testKeyB64(), "SPLITSTREAM_DB_PATH": "/x/y/splitstream.db",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ReelsDir != "/x/y/reels" {
+		t.Errorf("ReelsDir = %q", cfg.ReelsDir)
+	}
+	cfg, err = config.LoadFrom(lookup(map[string]string{
+		"SPLITSTREAM_MASTER_KEY": testKeyB64(), "SPLITSTREAM_DB_PATH": "/x/y/splitstream.db",
+		"SPLITSTREAM_REELS_DIR": "/mnt/reels",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ReelsDir != "/mnt/reels" {
+		t.Errorf("override = %q", cfg.ReelsDir)
+	}
+}

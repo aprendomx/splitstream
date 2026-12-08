@@ -10,11 +10,16 @@ import ChipEstado from '@/components/ChipEstado.vue'
 const props = defineProps({
   destino: { type: Object, required: true },
   haySesion: Boolean,
+  // La fuente por URL espera el audio del directo (mientras tanto emite reels).
+  esperandoAudio: Boolean,
 })
 defineEmits(['editar', 'alternar', 'borrar', 'revelar', 'reintentar', 'probar', 'alAire', 'terminar', 'mover'])
 
 const plat = computed(() => porId(props.destino.platform))
 const diag = computed(() => diagnosticar(props.destino, props.haySesion))
+// Un destino «al iniciar el audio» no conecta hasta que el directo suene: se dice así en
+// vez de enseñar «en espera» o un fallo que no lo es.
+const esperaAudio = computed(() => props.esperandoAudio && props.destino.enabled && props.destino.connect_on === 'audio')
 const tono = computed(() => TONOS[diag.value.tono])
 const m = computed(() => props.destino.metrics)
 const suspendido = computed(() => m.value?.state === 'suspended')
@@ -105,7 +110,8 @@ const etiquetaDetalles = computed(() => t(detallesAbiertos.value ? 'destino.ocul
 
     <!-- Fila de estado: con icono y texto, nunca solo color. -->
     <div class="row items-center q-gutter-xs q-px-md q-pb-xs">
-      <ChipEstado :tono="diag.tono" :texto="t(diag.tituloKey)" />
+      <ChipEstado v-if="esperaAudio" tono="trabajando" :texto="t('destino.esperando_audio')" />
+      <ChipEstado v-else :tono="diag.tono" :texto="t(diag.tituloKey)" />
     </div>
     <div v-if="destino.account || conProveedor" class="row items-center q-gutter-xs q-px-md q-pb-xs">
       <span v-if="destino.account" :title="destino.account.status === 'reauth' ? t('destino.cuenta_reconectar') : t('destino.cuenta_conectada')">

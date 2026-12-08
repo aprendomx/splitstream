@@ -30,6 +30,7 @@ func TestURLSourceDefaults(t *testing.T) {
 func valida() store.URLSourceSettings {
 	return store.URLSourceSettings{StallSeconds: 15, EndGraceSeconds: 300, WaitMinutes: 20, PollSeconds: 20,
 		ReturnToPrimary: false, MaxHeight: 720, Transcode: true, VideoKbps: 0, KeyframeSeconds: 2,
+		AudioThresholdDB: -50, AudioMinMS: 2000, AudioMaxWaitMinutes: 5,
 		Sources: []store.URLSource{
 			{Name: " Gobierno de México ", URL: " https://www.youtube.com/@GobiernodeMexico/live "},
 			{Name: "CEPROPIE", URL: "https://www.youtube.com/@cepropie/live"},
@@ -104,6 +105,49 @@ func TestAutoVideoKbps(t *testing.T) {
 	for h, quiero := range map[int]int{360: 2500, 480: 2500, 720: 4500, 1080: 6800, 1440: 13000} {
 		if got := store.AutoVideoKbps(h); got != quiero {
 			t.Errorf("AutoVideoKbps(%d) = %d, quería %d", h, got, quiero)
+		}
+	}
+}
+
+func TestURLSourceReelsPorDefecto(t *testing.T) {
+	db := openTemp(t)
+	s, err := db.URLSourceSettings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.ReelsEnabled || s.AudioThresholdDB != -50 || s.AudioMinMS != 2000 || s.AudioMaxWaitMinutes != 5 {
+		t.Errorf("reels por defecto = apagados, -50 dB, 2000 ms, 5 min; es %+v", s)
+	}
+}
+
+func TestURLSourceReelsValidacion(t *testing.T) {
+	db := openTemp(t)
+	ctx := context.Background()
+	casos := map[string]func(*store.URLSourceSettings){
+		"umbral -91":         func(v *store.URLSourceSettings) { v.AudioThresholdDB = -91 },
+		"umbral -9":          func(v *store.URLSourceSettings) { v.AudioThresholdDB = -9 },
+		"audio mínimo 499":   func(v *store.URLSourceSettings) { v.AudioMinMS = 499 },
+		"audio mínimo 10001": func(v *store.URLSourceSettings) { v.AudioMinMS = 10001 },
+		"espera máxima 61":   func(v *store.URLSourceSettings) { v.AudioMaxWaitMinutes = 61 },
+		"reels sin espera":   func(v *store.URLSourceSettings) { v.ReelsEnabled = true; v.WaitMinutes = 0 },
+	}
+	for nombre, mutar := range casos {
+		v := valida()
+		mutar(&v)
+		if _, err := db.SaveURLSourceSettings(ctx, v); !errors.Is(err, store.ErrInvalidInput) {
+			t.Errorf("%s: err = %v, quería ErrInvalidInput", nombre, err)
+		}
+	}
+	for _, c := range []struct{ db, ms, min int }{{-90, 500, 0}, {-10, 10000, 60}} {
+		v := valida()
+		v.ReelsEnabled = true
+		v.AudioThresholdDB, v.AudioMinMS, v.AudioMaxWaitMinutes = c.db, c.ms, c.min
+		got, err := db.SaveURLSourceSettings(ctx, v)
+		if err != nil {
+			t.Fatalf("%+v: %v", c, err)
+		}
+		if !got.ReelsEnabled || got.AudioThresholdDB != c.db || got.AudioMinMS != c.ms || got.AudioMaxWaitMinutes != c.min {
+			t.Errorf("%+v: se releyó %+v", c, got)
 		}
 	}
 }

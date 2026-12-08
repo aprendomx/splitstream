@@ -1,6 +1,7 @@
 package pull
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -250,5 +251,180 @@ func TestRecodificarMantieneElBitrateConImagenQuieta(t *testing.T) {
 	got := bytes * 8 / int(ultimo-primero) // bits por ms = kbps
 	if got < kbps*80/100 {
 		t.Errorf("con la imagen quieta salieron %d kbps de %d pedidos: el codificador no rellena", got, kbps)
+	}
+}
+
+func TestFixedSize(t *testing.T) {
+	for _, c := range []struct{ maxH, w, h int }{
+		{1080, 1920, 1080}, {720, 1280, 720}, {0, 1920, 1080}, {480, 854, 480}, {2160, 3840, 2160},
+	} {
+		if w, h := FixedSize(c.maxH); w != c.w || h != c.h {
+			t.Errorf("FixedSize(%d) = %dx%d, quería %dx%d", c.maxH, w, h, c.w, c.h)
+		}
+	}
+}
+
+func TestArgsFormatoFijo(t *testing.T) {
+	join := func(a []string) string { return " " + strings.Join(a, " ") + " " }
+	got := join(FFmpeg{Encoder: "libx264"}.args(OpenSpec{Media: "https://x/v.m3u8",
+		Encode: &Encode{Kbps: 6800, KeyframeSeconds: 2, MaxHeight: 1080, Fixed: true}}))
+	for _, quiero := range []string{
+		"scale=1920:1080:force_original_aspect_ratio=decrease", "pad=1920:1080", "fps=30",
+		" -c:a aac ", " -b:a 160k ", " -ar 48000 ", " -ac 2 ",
+		" -colorspace bt709 ", " -color_primaries bt709 ", " -color_trc bt709 ", " -color_range tv ",
+		" -level:v 4.1 ",
+	} {
+		if !strings.Contains(got, quiero) {
+			t.Errorf("formato fijo: falta %q en%s", quiero, got)
+		}
+	}
+	for _, noQuiero := range []string{" -c:a copy ", "min(ih,"} {
+		if strings.Contains(got, noQuiero) {
+			t.Errorf("formato fijo: sobra %q en%s", noQuiero, got)
+		}
+	}
+	for maxH, nivel := range map[int]string{720: "4.1", 1440: "5.0", 2160: "5.1"} {
+		g := join(FFmpeg{}.args(OpenSpec{Media: "https://x/v.m3u8", Encode: &Encode{Kbps: 6800, MaxHeight: maxH, Fixed: true}}))
+		if !strings.Contains(g, " -level:v "+nivel+" ") {
+			t.Errorf("altura %d: quería nivel %s en%s", maxH, nivel, g)
+		}
+	}
+	// Con directo en formato fijo se conserva -copyts con dos entradas.
+	dos := join(FFmpeg{}.args(OpenSpec{Media: "https://x/v.m3u8", Audio: "https://x/a.m3u8",
+		Encode: &Encode{Kbps: 6800, Fixed: true}}))
+	if !strings.Contains(dos, " -copyts ") || !strings.Contains(dos, " -rw_timeout 15000000 -i https://x/v.m3u8 ") {
+		t.Errorf("formato fijo sin reel debe conservar -copyts y la entrada:%s", dos)
+	}
+}
+
+func TestArgsReel(t *testing.T) {
+	join := func(a []string) string { return " " + strings.Join(a, " ") + " " }
+	enc := &Encode{Kbps: 6800, KeyframeSeconds: 2, MaxHeight: 1080, Fixed: true}
+
+	con := join(FFmpeg{Encoder: "libx264"}.args(OpenSpec{Media: "/tmp/reel.mp4", Reel: true, Encode: enc}))
+	for _, quiero := range []string{
+		" -i /tmp/reel.mp4 ", "boxblur", "overlay=(W-w)/2:(H-h)/2", "1920:1080", "fps=30",
+		" -map 0:a:0 ", " -c:a aac ", " -level:v 4.1 ", " -c:v libx264 ",
+	} {
+		if !strings.Contains(con, quiero) {
+			t.Errorf("reel: falta %q en%s", quiero, con)
+		}
+	}
+	for _, noQuiero := range []string{"-rw_timeout", "-copyts", " -re ", "anullsrc", "-shortest", " -vf "} {
+		if strings.Contains(con, noQuiero) {
+			t.Errorf("reel con audio: sobra %q en%s", noQuiero, con)
+		}
+	}
+
+	mudo := join(FFmpeg{}.args(OpenSpec{Media: "/tmp/reel.mp4", Reel: true, ReelSilent: true, Encode: enc}))
+	for _, quiero := range []string{" -f lavfi -i anullsrc=r=48000:cl=stereo ", " -map 1:a:0 ", " -shortest "} {
+		if !strings.Contains(mudo, quiero) {
+			t.Errorf("reel mudo: falta %q en%s", quiero, mudo)
+		}
+	}
+	if strings.Contains(mudo, "0:a:0") || strings.Contains(mudo, "-rw_timeout") || strings.Contains(mudo, "-copyts") {
+		t.Errorf("reel mudo:%s", mudo)
+	}
+}
+
+// generarMuestra crea con lavfi un archivo de prueba; salta el test si ffmpeg falla.
+func generarMuestra(t *testing.T, destino string, args ...string) {
+	t.Helper()
+	a := append([]string{"-v", "error", "-y"}, args...)
+	a = append(a, destino)
+	if out, err := exec.Command("ffmpeg", a...).CombinedOutput(); err != nil {
+		t.Skipf("ffmpeg no pudo generar la muestra: %v\n%s", err, out)
+	}
+}
+
+// cabeceras abre spec y devuelve los sequence headers de video y de audio.
+func cabeceras(t *testing.T, spec OpenSpec) (video, audio []byte) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	stream, wait, err := FFmpeg{}.Open(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := newDemuxer(stream)
+	for video == nil || audio == nil {
+		m, err := d.next()
+		if err != nil {
+			t.Fatalf("sin sequence headers (video=%v audio=%v): %v", video != nil, audio != nil, err)
+		}
+		if !m.IsSeqHeader {
+			continue
+		}
+		switch m.Kind {
+		case relay.KindVideo:
+			video = append([]byte(nil), m.Payload...)
+		case relay.KindAudio:
+			audio = append([]byte(nil), m.Payload...)
+		}
+	}
+	cancel()
+	_ = wait()
+	return video, audio
+}
+
+// TestCabecerasIgualesEntreReelYDirecto: el reel y el directo salen por la misma
+// conexión RTMP de YouTube, que solo ve un sequence header. Si el SPS/PPS o el ASC
+// difirieran, el cambio de uno a otro rompería el decodificador del espectador.
+func TestCabecerasIgualesEntreReelYDirecto(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg no está instalado")
+	}
+	dir := t.TempDir()
+	reel := filepath.Join(dir, "reel.mp4")
+	generarMuestra(t, reel,
+		"-f", "lavfi", "-i", "testsrc2=size=720x1280:rate=25",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100",
+		"-t", "2", "-ac", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac")
+	directo := filepath.Join(dir, "directo.mp4")
+	generarMuestra(t, directo,
+		"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=60",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100",
+		"-t", "2", "-ac", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+		"-colorspace", "smpte170m", "-color_primaries", "smpte170m", "-color_trc", "smpte170m", "-c:a", "aac")
+
+	enc := &Encode{Kbps: 3000, KeyframeSeconds: 2, MaxHeight: 720, Fixed: true}
+	vReel, aReel := cabeceras(t, OpenSpec{Media: reel, Reel: true, Encode: enc})
+	vDir, aDir := cabeceras(t, OpenSpec{Media: directo, Encode: enc})
+	if !bytes.Equal(vReel, vDir) {
+		t.Errorf("AVC sequence header distinto:\n reel   %x\n directo %x", vReel, vDir)
+	}
+	if !bytes.Equal(aReel, aDir) {
+		t.Errorf("AAC sequence header distinto:\n reel   %x\n directo %x", aReel, aDir)
+	}
+
+	// Un reel sin audio (ReelSilent) también tiene que dar las mismas cabeceras.
+	mudo := filepath.Join(dir, "mudo.mp4")
+	generarMuestra(t, mudo, "-f", "lavfi", "-i", "testsrc2=size=720x1280:rate=25", "-t", "2",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p")
+	vMudo, aMudo := cabeceras(t, OpenSpec{Media: mudo, Reel: true, ReelSilent: true, Encode: enc})
+	if !bytes.Equal(vMudo, vDir) || !bytes.Equal(aMudo, aDir) {
+		t.Errorf("reel mudo: cabeceras distintas (video %v, audio %v)", bytes.Equal(vMudo, vDir), bytes.Equal(aMudo, aDir))
+	}
+}
+
+func TestHasAudio(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg no está instalado")
+	}
+	dir := t.TempDir()
+	con := filepath.Join(dir, "con.mp4")
+	generarMuestra(t, con, "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=10",
+		"-f", "lavfi", "-i", "sine=frequency=440", "-t", "1", "-c:v", "libx264", "-c:a", "aac")
+	sin := filepath.Join(dir, "sin.mp4")
+	generarMuestra(t, sin, "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=10", "-t", "1", "-c:v", "libx264")
+	ctx := context.Background()
+	if !(FFmpeg{}).HasAudio(ctx, con) {
+		t.Error("con audio: quería true")
+	}
+	if (FFmpeg{}).HasAudio(ctx, sin) {
+		t.Error("sin audio: quería false")
+	}
+	if (FFmpeg{}).HasAudio(ctx, filepath.Join(dir, "no-existe.mp4")) {
+		t.Error("inexistente: quería false")
 	}
 }

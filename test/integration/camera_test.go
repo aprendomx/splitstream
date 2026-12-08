@@ -115,7 +115,7 @@ func TestCameraEndToEnd(t *testing.T) {
 	hub := relay.NewHub(nil)
 	defer hub.Close()
 	engine := relay.NewEngine(relay.EngineConfig{Hub: hub, Store: adapter{db}})
-	engine.SetSinkProvider(func(int64) ([]*relay.Sink, error) {
+	engine.SetSinkProvider(func(relay.SinkRequest) ([]*relay.Sink, error) {
 		pub, err := rtmpio.NewPublisher(rtmpio.PublisherConfig{URL: sinkA, StreamKey: crypto.Secret(streamName)})
 		if err != nil {
 			return nil, err

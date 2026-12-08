@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useQuasar } from 'quasar'
 import { api, ApiError } from '@/api'
 import { iVincular, iMas, iBorrar, iPlegar, iDesplegarSeccion, iAlAire, iTerminar, iAviso, iAjustes } from '@/iconos'
@@ -12,6 +12,7 @@ import ChipEstado from '@/components/ChipEstado.vue'
 // El formulario y el estado van separados a propósito: el estado se refresca cada pocos
 // segundos y, si se pisara el formulario con lo que devuelve el servidor, cada refresco
 // borraría lo que el usuario está escribiendo.
+const emit = defineEmits(['esperando-audio'])
 const $q = useQuasar()
 const form = ref(null)
 const run = ref(null)
@@ -23,6 +24,35 @@ const abierto = ref(false)
 let temporizador = null
 
 const ALTURAS = [480, 720, 1080, 1440]
+
+// Con reels el servidor exige recodificar y esperar al menos 1 minuto: la interfaz lo
+// refleja en vez de dejar que el guardado falle.
+const conReels = computed(() => Boolean(form.value?.reels_enabled))
+const recodifica = computed(() => conReels.value || Boolean(form.value?.transcode))
+// audio_min_ms viaja en milisegundos; en pantalla son segundos.
+// Se escribe en un texto local y se aplica al salir del campo o con Enter: acotar en cada
+// tecla cambiaba «0.7» a «0» a medio teclear.
+const duracionTxt = ref('')
+watch(() => form.value?.audio_min_ms, (ms) => { duracionTxt.value = String((ms ?? 0) / 1000) }, { immediate: true })
+function aplicarDuracion() {
+  const n = Number(duracionTxt.value)
+  // Campo vacío o inválido: se conserva el valor anterior; nunca se manda 0 ms.
+  if (duracionTxt.value === '' || duracionTxt.value == null || !Number.isFinite(n)) {
+    duracionTxt.value = String((form.value.audio_min_ms ?? 0) / 1000)
+    return
+  }
+  form.value.audio_min_ms = Math.min(10000, Math.max(500, Math.round(n * 1000)))
+  duracionTxt.value = String(form.value.audio_min_ms / 1000)
+  marcar()
+}
+function alternarReels(on) {
+  if (on && !(form.value.wait_minutes >= 1)) form.value.wait_minutes = 1
+  marcar()
+}
+
+// Los destinos «al iniciar el audio» esperan mientras el motor los retenga (toda la espera,
+// no solo con un directo abierto).
+watch(() => Boolean(run.value?.audio_pending), (v) => emit('esperando-audio', v), { immediate: true })
 
 function aplicarRespuesta(r, conFormulario) {
   run.value = r.run
@@ -52,8 +82,11 @@ const faltaYtDlp = computed(() =>
 
 const chipEstado = computed(() => {
   switch (run.value?.state) {
+    case 'reels': return { tono: 'trabajando', texto: t('fuente.estado_reels') }
     case 'waiting': return { tono: 'trabajando', texto: t('fuente.estado_esperando') }
-    case 'live': return { tono: 'emitiendo', texto: t('fuente.estado_al_aire', { nombre: nombreActual.value }) }
+    case 'live':
+      if (run.value.awaiting_audio) return { tono: 'trabajando', texto: t('fuente.estado_esperando_audio') }
+      return { tono: 'emitiendo', texto: t('fuente.estado_al_aire', { nombre: nombreActual.value }) }
     case 'switching': return { tono: 'atencion', texto: t('fuente.estado_cambiando') }
     case 'stopping': return { tono: 'trabajando', texto: t('fuente.estado_deteniendo') }
     default: return { tono: 'neutro', texto: t('fuente.estado_parada') }
@@ -87,6 +120,8 @@ function mover(i, d) {
 async function guardar() {
   guardando.value = true
   try {
+    // El :min del campo es solo una pista del navegador: con reels se exige ≥ 1 aquí también.
+    if (form.value.reels_enabled && !(form.value.wait_minutes >= 1)) form.value.wait_minutes = 1
     const limpio = { ...form.value, sources: form.value.sources.filter((s) => s.url.trim() || s.name.trim()) }
     aplicarRespuesta(await api.guardarFuenteURL(limpio), true)
     $q.notify({ type: 'positive', message: t('fuente.guardada') })
@@ -154,6 +189,11 @@ function detener() {
       <div v-if="run?.state === 'waiting' && run.wait_until" class="ss-t-14">
         {{ t('fuente.esperando_hasta', { hora: formatearFecha(run.wait_until, { timeStyle: 'short' }) }) }}
       </div>
+      <div v-if="run?.reel" class="ss-t-14 row items-center q-gutter-x-sm">
+        <ChipEstado tam="sm" tono="trabajando" :texto="t('fuente.chip_reels')" />
+        <span class="ellipsis col">{{ run.reel }}</span>
+      </div>
+      <div v-if="run?.awaiting_audio" class="ss-t-14">{{ t('fuente.directo_esperando_audio') }}</div>
       <div v-if="activa && run.switches" class="ss-t-14 ss-muted">
         {{ t('fuente.cambios', { n: run.switches }) }}
       </div>
@@ -172,8 +212,8 @@ function detener() {
                        placeholder="https://www.youtube.com/@canal/live" @update:model-value="marcar" />
             </div>
             <div v-if="estadoFuente(i)" class="col-12 row items-center q-gutter-x-sm estado-fuente">
-              <ChipEstado tam="sm" :tono="estadoFuente(i).on_air ? 'emitiendo' : TONO_FUENTE[estadoFuente(i).status]"
-                          :texto="estadoFuente(i).on_air ? t('fuente.al_aire') : t(`fuente.s_${estadoFuente(i).status}`)" />
+              <ChipEstado tam="sm" :tono="estadoFuente(i).on_air && !run.awaiting_audio ? 'emitiendo' : TONO_FUENTE[estadoFuente(i).status]"
+                          :texto="estadoFuente(i).on_air && !run.awaiting_audio ? t('fuente.al_aire') : t(`fuente.s_${estadoFuente(i).status}`)" />
               <span v-if="estadoFuente(i).title" class="ss-t-12 ss-muted ellipsis col">{{ estadoFuente(i).title }}</span>
               <span v-if="estadoFuente(i).last_error" class="ss-t-12 texto-error ellipsis col" :title="estadoFuente(i).last_error">
                 {{ estadoFuente(i).last_error }}
@@ -197,7 +237,7 @@ function detener() {
       <q-expansion-item dense dense-toggle switch-toggle-side :icon="iAjustes" :label="t('fuente.ajustes')" header-class="ss-t-14">
         <div class="row q-col-gutter-sm q-pt-sm">
           <div class="col-6 col-sm-4">
-            <q-input v-model.number="form.wait_minutes" type="number" outlined dense min="0" max="1440"
+            <q-input v-model.number="form.wait_minutes" type="number" outlined dense :min="conReels ? 1 : 0" max="1440"
                      :label="t('fuente.espera_inicio')" :hint="t('fuente.espera_inicio_ayuda')" @update:model-value="marcar" />
           </div>
           <div class="col-6 col-sm-4">
@@ -223,12 +263,14 @@ function detener() {
         <!-- Recodificar: lo que hacía OBS. Copiar hereda los fotogramas clave y el bitrate de la fuente. -->
         <div class="row q-col-gutter-sm q-pt-md items-start">
           <div class="col-12">
-            <q-toggle v-model="form.transcode" :label="t('fuente.recodificar')" @update:model-value="marcar" />
+            <q-toggle :model-value="recodifica" :disable="conReels" :label="t('fuente.recodificar')"
+                      @update:model-value="(v) => { form.transcode = v; marcar() }" />
+            <div v-if="conReels" class="ss-t-12 ss-muted q-pl-sm">{{ t('fuente.recodificar_obligatorio') }}</div>
             <div class="ss-t-12 ss-muted q-pl-sm">
-              {{ form.transcode ? t('fuente.recodificar_si', { encoder: tools.encoder || '—' }) : t('fuente.recodificar_no') }}
+              {{ recodifica ? t('fuente.recodificar_si', { encoder: tools.encoder || '—' }) : t('fuente.recodificar_no') }}
             </div>
           </div>
-          <template v-if="form.transcode">
+          <template v-if="recodifica">
             <div class="col-6 col-sm-4">
               <q-input v-model.number="form.video_kbps" type="number" outlined dense min="0" max="51000"
                        :label="t('fuente.video_kbps')"
@@ -239,6 +281,32 @@ function detener() {
                         :label="t('fuente.keyframe')" :option-label="(s) => `${s} s`" @update:model-value="marcar" />
             </div>
           </template>
+        </div>
+
+        <!-- Reels de espera: mientras el directo no tenga audio se emiten videos de la carpeta. -->
+        <div class="row q-col-gutter-sm q-pt-md items-start">
+          <div class="col-12">
+            <q-toggle :model-value="form.reels_enabled" :label="t('fuente.reels_activar')"
+                      @update:model-value="(v) => { form.reels_enabled = v; alternarReels(v) }" />
+            <div class="ss-t-12 ss-muted q-pl-sm">
+              {{ t('fuente.reels_carpeta') }}: <code>{{ tools.reels_dir || '—' }}</code> ·
+              {{ t('fuente.reels_videos', { n: tools.reels_count ?? 0 }) }}
+            </div>
+            <div v-if="conReels && !tools.reels_count" class="ss-t-12 texto-error q-pl-sm">{{ t('fuente.reels_vacia') }}</div>
+          </div>
+          <div class="col-6 col-sm-4">
+            <q-input v-model.number="form.audio_threshold_db" type="number" outlined dense min="-90" max="-10"
+                     :label="t('fuente.audio_umbral')" :hint="t('fuente.audio_umbral_ayuda')" @update:model-value="marcar" />
+          </div>
+          <div class="col-6 col-sm-4">
+            <q-input v-model="duracionTxt" type="number" outlined dense min="0.5" max="10" step="0.5"
+                     :label="t('fuente.audio_duracion')" :hint="t('fuente.audio_duracion_ayuda')"
+                     @blur="aplicarDuracion" @keyup.enter="aplicarDuracion" />
+          </div>
+          <div class="col-6 col-sm-4">
+            <q-input v-model.number="form.audio_max_wait_minutes" type="number" outlined dense min="0" max="60"
+                     :label="t('fuente.audio_max_espera')" :hint="t('fuente.audio_max_espera_ayuda')" @update:model-value="marcar" />
+          </div>
         </div>
       </q-expansion-item>
 

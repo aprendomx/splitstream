@@ -68,7 +68,8 @@ func TestRecordingEndToEnd(t *testing.T) {
 		}
 		return rtmpio.ErrBadStreamKey
 	})
-	engine.SetSinkProvider(func(sessionID int64) ([]*relay.Sink, error) {
+	engine.SetSinkProvider(func(req relay.SinkRequest) ([]*relay.Sink, error) {
+		sessionID := req.SessionID
 		rec, err := factory.BuildRecorder(ctx, sessionID)
 		if err != nil || rec == nil {
 			t.Errorf("BuildRecorder: sink=%v err=%v", rec, err)
