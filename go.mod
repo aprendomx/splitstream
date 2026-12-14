@@ -3,7 +3,7 @@ module github.com/aprendomx/splitstream
 go 1.26.11
 
 require (
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.16
 	github.com/yutopp/go-amf0 v0.1.1
 	github.com/yutopp/go-rtmp v0.0.7
 	golang.org/x/crypto v0.59.0
