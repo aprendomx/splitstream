@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -83,6 +84,9 @@ func ValidateURL(raw string) error {
 type YtDlp struct {
 	Path    string // ruta del ejecutable; vacío = "yt-dlp"
 	Timeout time.Duration
+	// Cookies es un archivo de cookies en formato Netscape, exportado por el operador
+	// para que yt-dlp consulte con su cuenta. Vacío = sin cuenta.
+	Cookies string
 }
 
 // Resolve implementa Resolver.
@@ -127,14 +131,23 @@ func (y YtDlp) Resolve(ctx context.Context, rawURL, pinned string, maxHeight int
 	}
 	// La ruta viene de la configuración del operador y la URL pasó ValidateURL (esquema
 	// obligatorio); el «--» impide además que se lea como opción.
-	cmd := exec.CommandContext(ctx, path, //nolint:gosec // G204: ver arriba
-		"--no-warnings", "--no-playlist", "--ignore-config", "--no-progress",
+	args := []string{"--no-warnings", "--no-playlist", "--ignore-config", "--no-progress"}
+	if y.Cookies != "" {
+		copia, err := copiarCookies(y.Cookies)
+		if err != nil {
+			return Resolved{Status: StatusError}, err
+		}
+		defer func() { _ = os.Remove(copia) }()
+		args = append(args, "--cookies", copia)
+	}
+	args = append(args,
 		"-f", formato,
 		// Dos líneas de metadatos y después una URL por formato elegido: una si es
 		// combinado, dos (video y audio, en ese orden) si van separados.
 		"--print", "%(id)s\t%(live_status)s\t%(title)s",
 		"--print", "%(urls)s",
 		"--", target)
+	cmd := exec.CommandContext(ctx, path, args...) //nolint:gosec // G204: ver arriba
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err := cmd.Run()
@@ -151,9 +164,35 @@ func (y YtDlp) Resolve(ctx context.Context, rawURL, pinned string, maxHeight int
 			strings.Contains(msg, "is offline"):
 			return Resolved{Status: StatusOffline}, nil
 		}
+		if esYouTube(rawURL) && esBloqueo(msg) {
+			return Resolved{Status: StatusError}, ErrBlocked
+		}
 		return Resolved{Status: StatusError}, fmt.Errorf("yt-dlp: %s", ultimaLinea(errOut.String()))
 	}
 	return parseYtDlp(out.String(), pinned)
+}
+
+// copiarCookies copia el archivo de cookies a uno temporal que solo lee este usuario.
+// yt-dlp reescribe al terminar el archivo que recibe: con varias consultas en paralelo se
+// pisarían el original, que además puede estar montado de solo lectura.
+func copiarCookies(origen string) (string, error) {
+	datos, err := os.ReadFile(origen) //nolint:gosec // G304: ruta de la configuración del operador
+	if err != nil {
+		return "", fmt.Errorf("no se pudo leer el archivo de cookies de yt-dlp: %w", err)
+	}
+	f, err := os.CreateTemp("", "splitstream-cookies-*.txt") // se crea con permisos 0600
+	if err != nil {
+		return "", fmt.Errorf("no se pudo preparar el archivo de cookies de yt-dlp: %w", err)
+	}
+	_, err = f.Write(datos)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+		return "", fmt.Errorf("no se pudo preparar el archivo de cookies de yt-dlp: %w", err)
+	}
+	return f.Name(), nil
 }
 
 // parseYtDlp interpreta lo que escriben los dos --print: una línea «id, estado,

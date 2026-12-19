@@ -186,6 +186,11 @@ function detener() {
         <span v-else>{{ t('fuente.falta_ytdlp') }}</span>
       </q-banner>
 
+      <q-banner v-if="run?.blocked_until" dense rounded class="aviso-herramientas" role="status">
+        <template #avatar><q-icon :name="iAviso" /></template>
+        {{ t('fuente.youtube_bloqueo', { hora: formatearFecha(run.blocked_until, { timeStyle: 'short' }) }) }}
+      </q-banner>
+
       <div v-if="run?.state === 'waiting' && run.wait_until" class="ss-t-14">
         {{ t('fuente.esperando_hasta', { hora: formatearFecha(run.wait_until, { timeStyle: 'short' }) }) }}
       </div>

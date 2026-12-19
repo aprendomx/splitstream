@@ -735,3 +735,21 @@ func TestReelsDirPorDefecto(t *testing.T) {
 		t.Errorf("override = %q", cfg.ReelsDir)
 	}
 }
+
+func TestYtDlpCookies(t *testing.T) {
+	env := map[string]string{"SPLITSTREAM_MASTER_KEY": testKeyB64()}
+	cfg, err := config.LoadFrom(lookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.YtDlpCookies != "" {
+		t.Errorf("por defecto = %q", cfg.YtDlpCookies)
+	}
+	env["SPLITSTREAM_YTDLP_COOKIES"] = "/x/cookies.txt"
+	if cfg, err = config.LoadFrom(lookup(env)); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.YtDlpCookies != "/x/cookies.txt" {
+		t.Errorf("YtDlpCookies = %q", cfg.YtDlpCookies)
+	}
+}

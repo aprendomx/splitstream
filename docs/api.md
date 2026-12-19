@@ -640,6 +640,7 @@ Los cuerpos de petición y de respuesta, leídos de los tipos Go.
 | `reel` | string | no |
 | `awaiting_audio` | bool | no |
 | `audio_pending` | bool | no |
+| `blocked_until` | time (RFC 3339) | sí |
 
 ### urlSourceSettingsDTO
 

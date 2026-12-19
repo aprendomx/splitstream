@@ -251,6 +251,26 @@ servicio corre con un `PATH` mínimo y no los encuentra, indica su ruta con
 `SPLITSTREAM_FFMPEG` y `SPLITSTREAM_YTDLP`. La tarjeta avisa si falta alguno. La imagen de
 Docker no los incluye.
 
+**YouTube pide comprobar que no eres un bot.** A veces YouTube deja de atender a una
+conexión y responde «Sign in to confirm you’re not a bot». Splitstream lo detecta, avisa en
+la tarjeta y en el registro (`url_source_blocked`) y espacia las consultas: espera 2
+minutos y va doblando hasta 15. Si se cae la fuente a media emisión pregunta más seguido,
+para alcanzar a recuperarla. Cuando YouTube vuelve a responder, sigue al ritmo normal
+(`url_source_unblocked`). Si el bloqueo no se quita:
+
+1. Actualiza yt-dlp (`brew upgrade yt-dlp`).
+2. Sube «Consultar fuentes cada (s)» y quita las fuentes que no uses.
+3. Prueba desde otra conexión: el bloqueo suele ser de la IP.
+4. Si el directo es tuyo, mándalo a Splitstream por RTMP, o usa su HLS, en vez de pasar
+   por YouTube.
+5. Como último recurso, `SPLITSTREAM_YTDLP_COOKIES` acepta la ruta de un archivo de cookies
+   en formato Netscape para consultar con una cuenta. **YouTube puede suspender esa
+   cuenta**, así que no uses la de tu canal. El archivo da acceso a ella: guárdalo como una
+   contraseña (`chmod 600`) y no lo compartas. La
+   [guía de yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies)
+   explica cómo exportarlo. Splitstream trabaja con una copia temporal y no modifica el
+   original; si caduca, hay que exportarlo otra vez.
+
 ### Reels de espera y destinos que esperan el audio
 
 Si armas la fuente por URL antes de la hora, puedes llenar la espera con unos videos cortos

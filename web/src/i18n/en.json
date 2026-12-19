@@ -362,6 +362,7 @@
   "fuente.estado_reels": "Waiting reels",
   "fuente.explicacion": "Splitstream fetches the video from a URL —a YouTube live stream, an HLS or an RTMP stream— instead of waiting for OBS. If the source on air freezes or drops, it moves to the next one in the list without cutting the channels.",
   "fuente.falta_ffmpeg": "The server cannot find ffmpeg. Install it (or set its path with SPLITSTREAM_FFMPEG) to use the URL source.",
+  "fuente.youtube_bloqueo": "YouTube is rejecting queries from this connection (it asks to confirm you are not a bot). It will be asked again around {hora}. If it does not clear up, see the section about the YouTube bot check in the manual.",
   "fuente.falta_ytdlp": "The server cannot find yt-dlp, which YouTube sources need. Install it or set its path with SPLITSTREAM_YTDLP.",
   "fuente.gracia": "No sources before ending (s)",
   "fuente.gracia_ayuda": "Covers short drops",
