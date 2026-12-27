@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -543,10 +544,18 @@ func run(ctx context.Context, out io.Writer) error {
 	if err := os.MkdirAll(cfg.ReelsDir, 0o750); err != nil {
 		logger.Error("no se pudo crear la carpeta de reels", "dir", cfg.ReelsDir, "err", err)
 	}
+	if cfg.YtDlpCookies != "" {
+		if info, err := os.Stat(cfg.YtDlpCookies); err != nil {
+			logger.Error("no se encuentra el archivo de SPLITSTREAM_YTDLP_COOKIES: las fuentes de YouTube fallarán", "err", err)
+		} else if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+			logger.Warn("el archivo de cookies da acceso a tu cuenta y lo pueden leer otros usuarios: protégelo con chmod 600",
+				"archivo", cfg.YtDlpCookies)
+		}
+	}
 	ffmpeg := pull.FFmpeg{Path: cfg.FFmpegPath, Encoder: cfg.FFmpegEncoder}
 	fuenteURL := pull.New(pull.Deps{
 		Engine:   engine,
-		Resolver: pull.YtDlp{Path: cfg.YtDlpPath},
+		Resolver: pull.YtDlp{Path: cfg.YtDlpPath, Cookies: cfg.YtDlpCookies},
 		Runner:   ffmpeg,
 		Logger:   logger,
 		HasAudio: func(path string) bool { return ffmpeg.HasAudio(sinkCtx, path) },

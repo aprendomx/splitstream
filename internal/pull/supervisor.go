@@ -135,6 +135,9 @@ type Status struct {
 	Reel string `json:"reel,omitempty"`
 	// AwaitingAudio: hay un directo abierto y su audio aún no ha empezado.
 	AwaitingAudio bool `json:"awaiting_audio"`
+	// BlockedUntil: YouTube no atiende a esta conexión; no se le vuelve a preguntar hasta
+	// entonces. nil si no hay bloqueo.
+	BlockedUntil *time.Time `json:"blocked_until,omitempty"`
 }
 
 // minPollInterval acota la frecuencia de consulta: cada consulta es un yt-dlp por
@@ -172,6 +175,10 @@ type Supervisor struct {
 	reelsOn  bool   // el reproductor de reels está en marcha
 	reel     string // reel en curso
 	awaiting bool   // directo abierto esperando el audio
+	bloqueo  bloqueo
+	// turnoYT serializa las consultas a YouTube durante un bloqueo: basta una para saber
+	// si sigue.
+	turnoYT sync.Mutex
 }
 
 // New construye el supervisor.
@@ -264,6 +271,7 @@ func (s *Supervisor) Start(baseCtx context.Context, cfg Config) error {
 	}
 	s.cooling = make([]time.Time, len(cfg.Sources))
 	s.resolved = make([]Resolved, len(cfg.Sources))
+	s.bloqueo = bloqueo{}
 	go s.run(ctx, s.done)
 	return nil
 }
@@ -299,6 +307,10 @@ func (s *Supervisor) Status() Status {
 	if s.reelsOn && s.current < 0 && (s.state == StateWaiting || s.state == StateSwitching) {
 		st.State = StateReels
 	}
+	if s.bloqueo.activo() {
+		t := s.bloqueo.hasta(s.topeBloqueo())
+		st.BlockedUntil = &t
+	}
 	st.Sources = make([]SourceState, len(s.sources))
 	copy(st.Sources, s.sources)
 	for i := range st.Sources {
@@ -316,6 +328,7 @@ func (s *Supervisor) run(ctx context.Context, done chan struct{}) {
 		s.current = -1
 		s.waitTill = nil
 		s.reelsOn, s.reel, s.awaiting = false, "", false
+		s.bloqueo = bloqueo{}
 		s.mu.Unlock()
 		close(done)
 	}()
@@ -748,15 +761,32 @@ func (s *Supervisor) probeRange(ctx context.Context, from, to int) {
 }
 
 func (s *Supervisor) probeOne(ctx context.Context, i int) {
+	youtube := esYouTube(s.cfg.Sources[i].URL)
+	if youtube {
+		s.mu.Lock()
+		bloqueado := s.bloqueo.activo()
+		s.mu.Unlock()
+		if bloqueado {
+			s.turnoYT.Lock()
+			defer s.turnoYT.Unlock()
+			if s.saltarPorBloqueo(i) {
+				return
+			}
+		}
+	}
 	s.mu.Lock()
 	pinned := ""
 	if s.sources[i].Pinned {
 		pinned = s.sources[i].VideoID
 	}
 	s.mu.Unlock()
+	inicio := s.deps.now()
 	res, err := s.deps.Resolver.Resolve(ctx, s.cfg.Sources[i].URL, pinned, s.cfg.MaxHeight)
 	if ctx.Err() != nil {
 		return
+	}
+	if youtube {
+		s.anotarBloqueo(inicio, err)
 	}
 	now := s.deps.now()
 	s.mu.Lock()

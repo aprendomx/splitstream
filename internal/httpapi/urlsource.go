@@ -103,6 +103,9 @@ type urlSourceRunDTO struct {
 	// AudioPending: el motor retiene los destinos «al iniciar el audio» (dura toda la
 	// espera: reels, cambio de fuente antes del audio, carpeta de reels vacía).
 	AudioPending bool `json:"audio_pending"`
+	// BlockedUntil: YouTube no atiende a esta conexión (pide descartar un bot); no se le
+	// vuelve a preguntar hasta entonces. null si no hay bloqueo.
+	BlockedUntil *time.Time `json:"blocked_until"`
 }
 
 // urlSourceToolsDTO dice si el servidor tiene lo que la fuente por URL necesita.
@@ -155,7 +158,7 @@ func (s *Server) urlSourceRun() urlSourceRunDTO {
 	st := s.urlSource.Status()
 	out.State, out.Current, out.StartedAt, out.WaitUntil, out.Switches =
 		string(st.State), st.Current, st.StartedAt, st.WaitUntil, st.Switches
-	out.Reel, out.AwaitingAudio = st.Reel, st.AwaitingAudio
+	out.Reel, out.AwaitingAudio, out.BlockedUntil = st.Reel, st.AwaitingAudio, st.BlockedUntil
 	if s.engine != nil {
 		out.AudioPending = s.engine.Session().AudioPending
 	}

@@ -362,6 +362,7 @@
   "fuente.estado_reels": "Reels de espera",
   "fuente.explicacion": "Splitstream va a buscar el video a una URL —un directo de YouTube, un HLS o un RTMP— en vez de esperar a OBS. Si la fuente al aire se congela o se cae, pasa a la siguiente de la lista sin cortar los canales.",
   "fuente.falta_ffmpeg": "El servidor no encuentra ffmpeg. Instálalo (o indica su ruta con SPLITSTREAM_FFMPEG) para usar la fuente por URL.",
+  "fuente.youtube_bloqueo": "YouTube está rechazando las consultas de esta conexión (pide comprobar que no eres un bot). Se volverá a preguntar hacia las {hora}. Si no se quita, mira «YouTube pide comprobar que no eres un bot» en el manual.",
   "fuente.falta_ytdlp": "El servidor no encuentra yt-dlp, que hace falta para las fuentes de YouTube. Instálalo o indica su ruta con SPLITSTREAM_YTDLP.",
   "fuente.gracia": "Sin fuentes antes de terminar (s)",
   "fuente.gracia_ayuda": "Cubre cortes breves",

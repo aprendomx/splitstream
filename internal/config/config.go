@@ -61,6 +61,10 @@ type Config struct {
 	// (systemd, launchd) y no los encuentra.
 	FFmpegPath string
 	YtDlpPath  string
+	// YtDlpCookies es la ruta a un archivo de cookies (formato Netscape) para que yt-dlp
+	// consulte con una cuenta. Da acceso a esa cuenta: se trata como una contraseña. Vacío
+	// por defecto.
+	YtDlpCookies string
 	// FFmpegEncoder es el codificador H.264 con que la fuente por URL recodifica el video
 	// si se activa. Por defecto libx264 en todas las plataformas (ver pull.DefaultEncoder).
 	FFmpegEncoder string
@@ -124,6 +128,7 @@ func (c Config) LogValue() slog.Value {
 		slog.String("reels_dir", c.ReelsDir),
 		slog.String("ffmpeg", c.FFmpegPath),
 		slog.String("yt_dlp", c.YtDlpPath),
+		slog.String("yt_dlp_cookies", c.YtDlpCookies),
 		slog.String("ffmpeg_encoder", c.FFmpegEncoder),
 		slog.String("tls_domain", c.TLSDomain),
 		slog.String("tls_cert_file", c.TLSCertFile),
@@ -307,6 +312,7 @@ func LoadFrom(lookup func(string) (string, bool)) (*Config, error) {
 	cfg.ReelsDir = get("SPLITSTREAM_REELS_DIR", filepath.Join(filepath.Dir(cfg.DBPath), "reels"))
 	cfg.FFmpegPath = get("SPLITSTREAM_FFMPEG", "ffmpeg")
 	cfg.YtDlpPath = get("SPLITSTREAM_YTDLP", "yt-dlp")
+	cfg.YtDlpCookies = get("SPLITSTREAM_YTDLP_COOKIES", "")
 	// Mismo valor que pull.DefaultEncoder, sin importar el paquete desde aquí.
 	cfg.FFmpegEncoder = get("SPLITSTREAM_FFMPEG_ENCODER", "libx264")
 	cfg.TLSCacheDir = get("SPLITSTREAM_TLS_CACHE_DIR", filepath.Join(filepath.Dir(cfg.DBPath), "tls-cache"))
