@@ -552,10 +552,16 @@ func run(ctx context.Context, out io.Writer) error {
 				"archivo", cfg.YtDlpCookies)
 		}
 	}
+	// Las cookies de YouTube: la variable manda; sin ella, las que se suban desde el panel,
+	// que se leen en cada consulta para que valgan sin reiniciar.
+	cookies := func(ctx context.Context) ([]byte, error) { return db.YtDlpCookies(ctx, cipher) }
+	if cfg.YtDlpCookies != "" {
+		cookies = pull.CookiesDeArchivo(cfg.YtDlpCookies)
+	}
 	ffmpeg := pull.FFmpeg{Path: cfg.FFmpegPath, Encoder: cfg.FFmpegEncoder}
 	fuenteURL := pull.New(pull.Deps{
 		Engine:   engine,
-		Resolver: pull.YtDlp{Path: cfg.YtDlpPath, Cookies: cfg.YtDlpCookies},
+		Resolver: pull.YtDlp{Path: cfg.YtDlpPath, Cookies: cookies},
 		Runner:   ffmpeg,
 		Logger:   logger,
 		HasAudio: func(path string) bool { return ffmpeg.HasAudio(sinkCtx, path) },
@@ -588,6 +594,8 @@ func run(ctx context.Context, out io.Writer) error {
 		URLSourceEncoder: cfg.FFmpegEncoder,
 		RecordingsDir:    cfg.RecordingsDir,
 		ReelsDir:         cfg.ReelsDir,
+		YtDlpCookiesEnv:  cfg.YtDlpCookies,
+		CookiesChanged:   fuenteURL.ReintentarYouTube, // cookies nuevas pueden levantar el bloqueo
 		Webhooks:         webhooks,
 		MasterKey:        cfg.MasterKey,
 		RTMPAddr:         cfg.RTMPAddr,

@@ -36,7 +36,7 @@ var dtosDocumentados = []any{
 	sessionDetailDTO{}, sessionSummaryDTO{}, setupEstadoDTO{}, setupRequest{}, statusDTO{},
 	testSkippedDTO{}, toggleAllRequest{}, updateDTO{}, urlSourceDTO{}, urlSourceItemDTO{},
 	urlSourceRunDTO{}, urlSourceSettingsDTO{}, urlSourcePutRequest{}, urlSourceStartRequest{}, urlSourceStateDTO{},
-	urlSourceToolsDTO{}, webhookCreate{}, webhookDTO{}, webhookPatch{},
+	urlSourceToolsDTO{}, webhookCreate{}, ytdlpCookiesDTO{}, webhookDTO{}, webhookPatch{},
 }
 
 // TestAPIContractDocIsCurrent: docs/api.md es el contrato público y se genera desde la

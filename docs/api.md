@@ -70,6 +70,9 @@ del panel y `sí (o token)` acepta además el token del recolector de métricas.
 | --- | --- | --- | --- |
 | GET | `/api/url-source` | sí | Configuración y estado de la fuente por URL, y si el servidor tiene ffmpeg y yt-dlp |
 | PUT | `/api/url-source` | sí | Guarda la lista de fuentes por URL y sus ajustes |
+| DELETE | `/api/url-source/cookies` | sí | Borra las cookies de YouTube subidas desde el panel |
+| GET | `/api/url-source/cookies` | sí | Dice si yt-dlp consulta YouTube con cookies y de dónde salen, sin enseñarlas |
+| PUT | `/api/url-source/cookies` | sí | Sube el archivo de cookies de YouTube (formato Netscape) para yt-dlp |
 | POST | `/api/url-source/start` | sí | Arma la fuente por URL: espera a que alguna fuente esté en vivo y empieza a emitir |
 | POST | `/api/url-source/stop` | sí | Detiene la fuente por URL y cierra su sesión |
 
@@ -691,6 +694,7 @@ Los cuerpos de petición y de respuesta, leídos de los tipos Go.
 | `auto_video_kbps` | int | no |
 | `reels_dir` | string | no |
 | `reels_count` | int | no |
+| `youtube_cookies` | bool | no |
 
 ### webhookCreate
 
@@ -729,3 +733,13 @@ Los cuerpos de petición y de respuesta, leídos de los tipos Go.
 | `secret` | string | sí |
 | `min_level` | string | sí |
 | `enabled` | bool | sí |
+
+### ytdlpCookiesDTO
+
+| Campo | Tipo | Opcional |
+| --- | --- | --- |
+| `source` | string | no |
+| `env_path` | string | no |
+| `cookies` | int | no |
+| `youtube_cookies` | int | no |
+| `uploaded_at` | time (RFC 3339) | sí |

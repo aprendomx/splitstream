@@ -65,4 +65,6 @@ export {
   mdiChevronDown as iDesplegarSeccion,
   mdiChevronLeft as iAnterior,
   mdiChevronRight as iSiguiente,
+  mdiUpload as iSubir,
+  mdiCookie as iCookies,
 } from '@quasar/extras/mdi-v7'

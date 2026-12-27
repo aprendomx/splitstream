@@ -151,6 +151,18 @@ var traducciones = map[string]string{
 	"elige al menos un destino":                           "choose at least one destination",
 	"como mucho 20 destinos por petición":                 "at most 20 destinations per request",
 
+	// ---- internal/store/ytdlp_cookies.go ----
+	"el archivo de cookies llegó vacío": "the cookies file arrived empty",
+
+	// ---- ytdlp_cookies.go ----
+	"las cookies salen de SPLITSTREAM_YTDLP_COOKIES; quita la variable para gestionarlas desde el panel": "the cookies come from SPLITSTREAM_YTDLP_COOKIES; remove the variable to manage them from the panel",
+	"el archivo de cookies pesa más de 1 MB":                                                             "the cookies file is larger than 1 MB",
+	"no llegó ningún archivo en el campo «file»":                                                         "no file arrived in the «file» field",
+	"no se pudo leer el archivo de cookies":                                                              "the cookies file could not be read",
+	"el archivo de cookies está vacío":                                                                   "the cookies file is empty",
+	"el archivo no trae cookies de youtube.com: expórtalo con la sesión de YouTube abierta":              "the file has no youtube.com cookies: export it while signed in to YouTube",
+	"el archivo no está en formato Netscape (el de cookies.txt que lee yt-dlp)":                          "the file is not in Netscape format (the cookies.txt that yt-dlp reads)",
+
 	// ---- logos.go ----
 	"la imagen pesa más de 2 MB":                                     "the image is larger than 2 MB",
 	"no llegó ninguna imagen en el campo «file»":                     "no image arrived in the «file» field",

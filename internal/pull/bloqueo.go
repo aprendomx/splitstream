@@ -112,3 +112,12 @@ func (s *Supervisor) anotarBloqueo(inicio time.Time, err error) {
 		s.deps.Events("info", "url_source_unblocked", "YouTube vuelve a responder: se consulta al ritmo normal")
 	}
 }
+
+// ReintentarYouTube quita la espera del bloqueo: la próxima ronda consulta YouTube sin
+// esperar. Es para cuando cambian las cookies, que pueden ser justo lo que lo levanta. Si
+// YouTube sigue bloqueando, la espera vuelve a empezar en bloqueoInicial.
+func (s *Supervisor) ReintentarYouTube() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bloqueo = bloqueo{}
+}

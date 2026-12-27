@@ -145,6 +145,9 @@ export const api = {
   guardarFuenteURL: (cfg) => pedir('PUT', '/api/url-source', cfg),
   iniciarFuenteURL: () => pedir('POST', '/api/url-source/start'),
   detenerFuenteURL: () => pedir('POST', '/api/url-source/stop'),
+  cookiesYouTube: () => pedir('GET', '/api/url-source/cookies'),
+  subirCookiesYouTube: (archivo) => subirArchivo('/api/url-source/cookies', archivo),
+  borrarCookiesYouTube: () => pedir('DELETE', '/api/url-source/cookies'),
 
   ajustesGrabacion: () => pedir('GET', '/api/recording/settings'),
   editarAjustesGrabacion: (patch) => pedir('PATCH', '/api/recording/settings', patch),

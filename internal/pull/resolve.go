@@ -84,9 +84,9 @@ func ValidateURL(raw string) error {
 type YtDlp struct {
 	Path    string // ruta del ejecutable; vacío = "yt-dlp"
 	Timeout time.Duration
-	// Cookies es un archivo de cookies en formato Netscape, exportado por el operador
-	// para que yt-dlp consulte con su cuenta. Vacío = sin cuenta.
-	Cookies string
+	// Cookies entrega un archivo de cookies en formato Netscape, exportado por el
+	// operador para que yt-dlp consulte con su cuenta. nil, o sin datos = sin cuenta.
+	Cookies CookiesSource
 }
 
 // Resolve implementa Resolver.
@@ -132,13 +132,19 @@ func (y YtDlp) Resolve(ctx context.Context, rawURL, pinned string, maxHeight int
 	// La ruta viene de la configuración del operador y la URL pasó ValidateURL (esquema
 	// obligatorio); el «--» impide además que se lea como opción.
 	args := []string{"--no-warnings", "--no-playlist", "--ignore-config", "--no-progress"}
-	if y.Cookies != "" {
-		copia, err := copiarCookies(y.Cookies)
+	if y.Cookies != nil {
+		datos, err := y.Cookies(ctx)
 		if err != nil {
 			return Resolved{Status: StatusError}, err
 		}
-		defer func() { _ = os.Remove(copia) }()
-		args = append(args, "--cookies", copia)
+		if len(datos) > 0 {
+			copia, err := escribirCookies(datos)
+			if err != nil {
+				return Resolved{Status: StatusError}, err
+			}
+			defer func() { _ = os.Remove(copia) }()
+			args = append(args, "--cookies", copia)
+		}
 	}
 	args = append(args,
 		"-f", formato,
@@ -170,29 +176,6 @@ func (y YtDlp) Resolve(ctx context.Context, rawURL, pinned string, maxHeight int
 		return Resolved{Status: StatusError}, fmt.Errorf("yt-dlp: %s", ultimaLinea(errOut.String()))
 	}
 	return parseYtDlp(out.String(), pinned)
-}
-
-// copiarCookies copia el archivo de cookies a uno temporal que solo lee este usuario.
-// yt-dlp reescribe al terminar el archivo que recibe: con varias consultas en paralelo se
-// pisarían el original, que además puede estar montado de solo lectura.
-func copiarCookies(origen string) (string, error) {
-	datos, err := os.ReadFile(origen) //nolint:gosec // G304: ruta de la configuración del operador
-	if err != nil {
-		return "", fmt.Errorf("no se pudo leer el archivo de cookies de yt-dlp: %w", err)
-	}
-	f, err := os.CreateTemp("", "splitstream-cookies-*.txt") // se crea con permisos 0600
-	if err != nil {
-		return "", fmt.Errorf("no se pudo preparar el archivo de cookies de yt-dlp: %w", err)
-	}
-	_, err = f.Write(datos)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		_ = os.Remove(f.Name())
-		return "", fmt.Errorf("no se pudo preparar el archivo de cookies de yt-dlp: %w", err)
-	}
-	return f.Name(), nil
 }
 
 // parseYtDlp interpreta lo que escriben los dos --print: una línea «id, estado,
