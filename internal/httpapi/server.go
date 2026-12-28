@@ -131,6 +131,14 @@ type Config struct {
 	URLSourceEncoder string
 	// ReelsDir es la carpeta de los reels de espera de la fuente por URL.
 	ReelsDir string
+	// YtDlpCookiesEnv es la ruta de SPLITSTREAM_YTDLP_COOKIES. Con ella puesta, manda la
+	// variable y el panel no deja subir ni borrar cookies.
+	YtDlpCookiesEnv string
+	// CookiesChanged se llama al subir o borrar cookies desde el panel. nil = nada.
+	CookiesChanged func()
+	// CookiesRejected dice si YouTube rechazó las cookies actuales y se está consultando
+	// sin ellas. nil = nunca.
+	CookiesRejected func(context.Context) bool
 	// RecordingsDir es el directorio raíz de las grabaciones: de ahí sale lo que enseña
 	// GET /api/recording/settings y lo que sirve la descarga.
 	RecordingsDir string
@@ -268,6 +276,9 @@ type Server struct {
 	// urlSource y urlTools son la fuente por URL (urlsource.go).
 	urlSource  URLSourceController
 	reelsDir   string
+	cookiesEnv string
+	onCookies  func()
+	rechazadas func(context.Context) bool
 	urlTools   URLSourceTools
 	urlEncoder string
 }
@@ -316,6 +327,9 @@ func New(cfg Config) (*Server, error) {
 		urlTools:      cfg.URLSourceTools,
 		urlEncoder:    cfg.URLSourceEncoder,
 		reelsDir:      cfg.ReelsDir,
+		cookiesEnv:    cfg.YtDlpCookiesEnv,
+		onCookies:     cfg.CookiesChanged,
+		rechazadas:    cfg.CookiesRejected,
 	}
 	if _, puerto, err := net.SplitHostPort(cfg.RTMPAddr); err == nil {
 		s.rtmpPort = puerto
@@ -445,6 +459,9 @@ func (s *Server) rutas() []ruta {
 		protegida("PUT", "/api/url-source", s.handlePutURLSource, "url-source", "Guarda la lista de fuentes por URL y sus ajustes"),
 		protegida("POST", "/api/url-source/start", s.handleStartURLSource, "url-source", "Arma la fuente por URL: espera a que alguna fuente esté en vivo y empieza a emitir"),
 		protegida("POST", "/api/url-source/stop", s.handleStopURLSource, "url-source", "Detiene la fuente por URL y cierra su sesión"),
+		protegida("GET", "/api/url-source/cookies", s.handleGetYtDlpCookies, "url-source", "Dice si yt-dlp consulta YouTube con cookies y de dónde salen, sin enseñarlas"),
+		protegida("PUT", "/api/url-source/cookies", s.handlePutYtDlpCookies, "url-source", "Sube el archivo de cookies de YouTube (formato Netscape) para yt-dlp"),
+		protegida("DELETE", "/api/url-source/cookies", s.handleDeleteYtDlpCookies, "url-source", "Borra las cookies de YouTube subidas desde el panel"),
 
 		// Chat de la sesión: en vivo por WebSocket, e historial paginado por sesión.
 		protegida("GET", "/api/chat/ws", s.handleChatWS, "chat", "Canal WebSocket con el chat unificado de la sesión en vivo"),

@@ -189,6 +189,12 @@ function detener() {
       <q-banner v-if="run?.blocked_until" dense rounded class="aviso-herramientas" role="status">
         <template #avatar><q-icon :name="iAviso" /></template>
         {{ t('fuente.youtube_bloqueo', { hora: formatearFecha(run.blocked_until, { timeStyle: 'short' }) }) }}
+        <template v-if="tools.youtube_cookies"> {{ t('fuente.youtube_bloqueo_cookies') }}</template>
+      </q-banner>
+
+      <q-banner v-if="tools.youtube_cookies_rejected" dense rounded class="aviso-herramientas" role="status">
+        <template #avatar><q-icon :name="iAviso" /></template>
+        {{ t('fuente.youtube_cookies_rechazadas') }}
       </q-banner>
 
       <div v-if="run?.state === 'waiting' && run.wait_until" class="ss-t-14">

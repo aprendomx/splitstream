@@ -272,7 +272,7 @@ Everything is driven by environment variables:
 | `SPLITSTREAM_RECORDINGS_DIR` | `recordings/` next to the database | Where recording files are written |
 | `SPLITSTREAM_REELS_DIR` | `reels/` next to the database | Folder of waiting reels for the URL source (see [Waiting reels](#waiting-reels-for-the-url-source)) |
 | `SPLITSTREAM_FFMPEG` / `SPLITSTREAM_YTDLP` | `ffmpeg` / `yt-dlp` from `PATH` | Executables the URL source uses; set them if the service cannot find them |
-| `SPLITSTREAM_YTDLP_COOKIES` | — | Cookies file (Netscape format) so yt-dlp queries YouTube with an account. YouTube may suspend it: do not use your channel's. Protect it with `chmod 600` |
+| `SPLITSTREAM_YTDLP_COOKIES` | — | Cookies file (Netscape format) so yt-dlp queries YouTube with an account; overrides the ones uploaded in Settings. YouTube may suspend it: do not use your channel's. Protect it with `chmod 600` |
 | `SPLITSTREAM_FFMPEG_ENCODER` | `libx264` | H.264 encoder used when the URL source re-encodes video. `h264_videotoolbox` (Mac hardware) barely uses CPU but does not hold the bitrate on still images |
 | `SPLITSTREAM_TLS_DOMAIN` | empty | With a value, built-in TLS with Let's Encrypt for that domain; the panel moves to `:443` |
 | `SPLITSTREAM_TLS_CACHE_DIR` | `tls-cache/` next to the database | Let's Encrypt account and certificates |

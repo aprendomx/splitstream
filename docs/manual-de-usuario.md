@@ -263,13 +263,43 @@ para alcanzar a recuperarla. Cuando YouTube vuelve a responder, sigue al ritmo n
 3. Prueba desde otra conexión: el bloqueo suele ser de la IP.
 4. Si el directo es tuyo, mándalo a Splitstream por RTMP, o usa su HLS, en vez de pasar
    por YouTube.
-5. Como último recurso, `SPLITSTREAM_YTDLP_COOKIES` acepta la ruta de un archivo de cookies
-   en formato Netscape para consultar con una cuenta. **YouTube puede suspender esa
-   cuenta**, así que no uses la de tu canal. El archivo da acceso a ella: guárdalo como una
-   contraseña (`chmod 600`) y no lo compartas. La
-   [guía de yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies)
-   explica cómo exportarlo. Splitstream trabaja con una copia temporal y no modifica el
-   original; si caduca, hay que exportarlo otra vez.
+5. Como último recurso, consulta con una cuenta: sube sus cookies en **Ajustes → Cookies
+   de YouTube** (archivo `cookies.txt` en formato Netscape). **YouTube puede suspender esa
+   cuenta**, así que no uses la de tu canal: crea un perfil del navegador con una cuenta
+   secundaria. Ver abajo cómo exportarlas.
+
+**Cookies de YouTube.** Se guardan cifradas con la clave maestra, como las claves de los
+canales, y **no salen en los respaldos**: si restauras uno, vuelve a subirlas. Al subirlas,
+si YouTube estaba bloqueando, se le vuelve a preguntar en el acto.
+
+Unas cookies caducadas, o que YouTube rotó porque usaste esa cuenta en el navegador,
+provocan justo el aviso del bot aunque tu conexión esté limpia. Por eso, si YouTube lo pide
+con cookies, Splitstream repite la consulta sin ellas: si así responde, **sigue sin
+cookies**, deja el evento `youtube_cookies_rejected` y avisa en la tarjeta y en Ajustes.
+No las vuelve a usar hasta que las cambies. Expórtalas otra vez (en una ventana de
+incógnito del perfil, que luego cierras sin salir de la cuenta) o bórralas si no te hacen
+falta. Si sin cookies también bloquea, el problema es la IP y sigue el aviso del bot.
+
+Para exportarlas, con yt-dlp y el perfil de Chrome donde abriste sesión en YouTube (su
+nombre sale en `chrome://version`, «Ruta del perfil»):
+
+```bash
+yt-dlp --cookies-from-browser "chrome:Profile 2" --cookies cookies.txt \
+       --skip-download "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+```
+
+En Mac, la terminal necesita **Acceso total al disco** (Ajustes del Sistema → Privacidad y
+seguridad) para leer los datos de Chrome, y macOS pedirá permiso para usar «Chrome Safe
+Storage» del llavero. También sirve la extensión «Get cookies.txt LOCALLY». Después de
+subirlo, borra el archivo de tu equipo: da acceso a la cuenta. Deja de usar ese perfil para
+navegar YouTube, o las cookies caducan antes.
+
+Si abres el panel desde otro equipo por HTTP, el archivo viaja sin cifrar por la red: el
+panel lo avisa. Súbelo desde el propio servidor (`localhost`) o activa HTTPS.
+
+Quien prefiera un archivo fijo puede usar `SPLITSTREAM_YTDLP_COOKIES` con su ruta. Si está
+puesta, manda sobre el panel, que entonces solo lo indica. Splitstream trabaja con una copia
+temporal y no modifica el original.
 
 ### Reels de espera y destinos que esperan el audio
 

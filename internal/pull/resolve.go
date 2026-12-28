@@ -3,12 +3,14 @@ package pull
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -38,6 +40,9 @@ type Resolved struct {
 	// cuenta como la misma (ver Supervisor).
 	VideoID string
 	Title   string
+	// CookiesRechazadas dice que YouTube rechazó las cookies configuradas y que esta
+	// respuesta se obtuvo sin ellas.
+	CookiesRechazadas bool
 }
 
 // Resolver consulta una fuente. pinned, si no está vacío, es el VideoID que la sesión
@@ -84,18 +89,83 @@ func ValidateURL(raw string) error {
 type YtDlp struct {
 	Path    string // ruta del ejecutable; vacío = "yt-dlp"
 	Timeout time.Duration
-	// Cookies es un archivo de cookies en formato Netscape, exportado por el operador
-	// para que yt-dlp consulte con su cuenta. Vacío = sin cuenta.
-	Cookies string
+	// Cookies entrega un archivo de cookies en formato Netscape, exportado por el
+	// operador para que yt-dlp consulte con su cuenta. nil, o sin datos = sin cuenta.
+	Cookies CookiesSource
+
+	mu      sync.Mutex
+	rechazo *[sha256.Size]byte // huella de las cookies que YouTube rechazó; nil = ninguna
 }
 
 // Resolve implementa Resolver.
-func (y YtDlp) Resolve(ctx context.Context, rawURL, pinned string, maxHeight int) (Resolved, error) {
+//
+// Si YouTube contesta con el bloqueo a una consulta hecha con cookies, se repite una vez
+// sin ellas: unas cookies caducadas o rotadas provocan justo esa respuesta, aunque la IP
+// esté limpia. Si sin cookies sí responde, esas cookies quedan marcadas como rechazadas y
+// las consultas siguientes ya no las usan hasta que cambien (ver CookiesRechazadas).
+func (y *YtDlp) Resolve(ctx context.Context, rawURL, pinned string, maxHeight int) (Resolved, error) {
 	if esDirecta(rawURL) {
 		// No hay forma barata de saber si un HLS o un RTMP ajeno está vivo sin abrirlo:
 		// se da por vivo y es ffmpeg quien lo desmiente. El VideoID es la URL misma.
 		return Resolved{Status: StatusLive, MediaURL: rawURL, VideoID: rawURL}, nil
 	}
+	var datos []byte
+	if y.Cookies != nil {
+		var err error
+		if datos, err = y.Cookies(ctx); err != nil {
+			return Resolved{Status: StatusError}, err
+		}
+	}
+	if len(datos) == 0 {
+		return y.consultar(ctx, rawURL, pinned, maxHeight, nil)
+	}
+	huella := sha256.Sum256(datos)
+	if y.rechazadas(huella) {
+		res, err := y.consultar(ctx, rawURL, pinned, maxHeight, nil)
+		res.CookiesRechazadas = true
+		return res, err
+	}
+	res, err := y.consultar(ctx, rawURL, pinned, maxHeight, datos)
+	if !errors.Is(err, ErrBlocked) || ctx.Err() != nil {
+		return res, err
+	}
+	res2, err2 := y.consultar(ctx, rawURL, pinned, maxHeight, nil)
+	if errors.Is(err2, ErrBlocked) {
+		// Tampoco sin cookies: es la IP, no las cookies.
+		return res, err
+	}
+	y.marcarRechazadas(huella)
+	res2.CookiesRechazadas = true
+	return res2, err2
+}
+
+// CookiesRechazadas dice si YouTube rechazó las últimas cookies con las que se intentó
+// consultar. Se olvida en cuanto las cookies cambian.
+func (y *YtDlp) CookiesRechazadas(ctx context.Context) bool {
+	if y.Cookies == nil {
+		return false
+	}
+	datos, err := y.Cookies(ctx)
+	if err != nil || len(datos) == 0 {
+		return false
+	}
+	return y.rechazadas(sha256.Sum256(datos))
+}
+
+func (y *YtDlp) rechazadas(h [sha256.Size]byte) bool {
+	y.mu.Lock()
+	defer y.mu.Unlock()
+	return y.rechazo != nil && *y.rechazo == h
+}
+
+func (y *YtDlp) marcarRechazadas(h [sha256.Size]byte) {
+	y.mu.Lock()
+	defer y.mu.Unlock()
+	y.rechazo = &h
+}
+
+// consultar corre yt-dlp una vez, con las cookies dadas o sin ninguna (nil).
+func (y *YtDlp) consultar(ctx context.Context, rawURL, pinned string, maxHeight int, cookies []byte) (Resolved, error) {
 	target := rawURL
 	if pinned != "" && esYouTube(rawURL) {
 		target = "https://www.youtube.com/watch?v=" + pinned
@@ -132,8 +202,8 @@ func (y YtDlp) Resolve(ctx context.Context, rawURL, pinned string, maxHeight int
 	// La ruta viene de la configuración del operador y la URL pasó ValidateURL (esquema
 	// obligatorio); el «--» impide además que se lea como opción.
 	args := []string{"--no-warnings", "--no-playlist", "--ignore-config", "--no-progress"}
-	if y.Cookies != "" {
-		copia, err := copiarCookies(y.Cookies)
+	if len(cookies) > 0 {
+		copia, err := escribirCookies(cookies)
 		if err != nil {
 			return Resolved{Status: StatusError}, err
 		}
@@ -170,29 +240,6 @@ func (y YtDlp) Resolve(ctx context.Context, rawURL, pinned string, maxHeight int
 		return Resolved{Status: StatusError}, fmt.Errorf("yt-dlp: %s", ultimaLinea(errOut.String()))
 	}
 	return parseYtDlp(out.String(), pinned)
-}
-
-// copiarCookies copia el archivo de cookies a uno temporal que solo lee este usuario.
-// yt-dlp reescribe al terminar el archivo que recibe: con varias consultas en paralelo se
-// pisarían el original, que además puede estar montado de solo lectura.
-func copiarCookies(origen string) (string, error) {
-	datos, err := os.ReadFile(origen) //nolint:gosec // G304: ruta de la configuración del operador
-	if err != nil {
-		return "", fmt.Errorf("no se pudo leer el archivo de cookies de yt-dlp: %w", err)
-	}
-	f, err := os.CreateTemp("", "splitstream-cookies-*.txt") // se crea con permisos 0600
-	if err != nil {
-		return "", fmt.Errorf("no se pudo preparar el archivo de cookies de yt-dlp: %w", err)
-	}
-	_, err = f.Write(datos)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		_ = os.Remove(f.Name())
-		return "", fmt.Errorf("no se pudo preparar el archivo de cookies de yt-dlp: %w", err)
-	}
-	return f.Name(), nil
 }
 
 // parseYtDlp interpreta lo que escriben los dos --print: una línea «id, estado,

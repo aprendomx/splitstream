@@ -24,9 +24,37 @@ func (d *DB) BackupTo(ctx context.Context, path string) error {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("respaldar: %w", err)
 	}
+	if err := quitarDelRespaldo(ctx, tmp); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("respaldar: %w", err)
+	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("respaldar: %w", err)
+	}
+	return nil
+}
+
+// quitarDelRespaldo borra de la copia lo que no debe viajar en un respaldo: las cookies de
+// YouTube. Dan acceso a una cuenta, un respaldo se comparte con facilidad y volver a
+// exportarlas cuesta dos minutos. secure_delete sobrescribe las páginas liberadas, y el
+// VACUUM final las saca del archivo.
+func quitarDelRespaldo(ctx context.Context, ruta string) error {
+	copia, err := sql.Open("sqlite", ruta)
+	if err != nil {
+		return err
+	}
+	defer copia.Close()
+	// El PRAGMA vale por conexión: con una sola, el DELETE corre en la misma.
+	copia.SetMaxOpenConns(1)
+	for _, q := range []string{
+		`PRAGMA secure_delete = ON`,
+		`DELETE FROM ytdlp_cookies`,
+		`VACUUM`,
+	} {
+		if _, err := copia.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("limpiar la copia: %w", err)
+		}
 	}
 	return nil
 }

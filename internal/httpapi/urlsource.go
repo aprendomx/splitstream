@@ -120,6 +120,10 @@ type urlSourceToolsDTO struct {
 	// ReelsDir es la carpeta donde dejar los reels; ReelsCount, cuántos hay.
 	ReelsDir   string `json:"reels_dir"`
 	ReelsCount int    `json:"reels_count"`
+	// YouTubeCookies: yt-dlp consulta YouTube con cookies (del panel o de la variable).
+	YouTubeCookies bool `json:"youtube_cookies"`
+	// YouTubeCookiesRejected: YouTube rechazó esas cookies y se consulta sin ellas.
+	YouTubeCookiesRejected bool `json:"youtube_cookies_rejected"`
 }
 
 // urlSourceDTO es la respuesta de GET y PUT /api/url-source.
@@ -172,7 +176,7 @@ func (s *Server) urlSourceRun() urlSourceRunDTO {
 	return out
 }
 
-func (s *Server) urlSourceTools(st *store.URLSourceSettings) urlSourceToolsDTO {
+func (s *Server) urlSourceTools(ctx context.Context, st *store.URLSourceSettings) urlSourceToolsDTO {
 	out := urlSourceToolsDTO{
 		Encoder: s.urlEncoder, AutoVideoKbps: store.AutoVideoKbps(st.MaxHeight), ReelsDir: s.reelsDir,
 	}
@@ -184,12 +188,15 @@ func (s *Server) urlSourceTools(st *store.URLSourceSettings) urlSourceToolsDTO {
 	if s.urlTools != nil {
 		out.FFmpeg, out.YtDlp = s.urlTools()
 	}
+	ck := s.cookiesYouTube(ctx)
+	out.YouTubeCookies = ck.Source != cookiesNinguna
+	out.YouTubeCookiesRejected = ck.Rejected
 	return out
 }
 
-func (s *Server) writeURLSource(w http.ResponseWriter, st *store.URLSourceSettings) {
+func (s *Server) writeURLSource(w http.ResponseWriter, r *http.Request, st *store.URLSourceSettings) {
 	writeJSON(w, http.StatusOK, urlSourceDTO{
-		Settings: settingsToDTO(st), Run: s.urlSourceRun(), Tools: s.urlSourceTools(st),
+		Settings: settingsToDTO(st), Run: s.urlSourceRun(), Tools: s.urlSourceTools(r.Context(), st),
 	})
 }
 
@@ -199,7 +206,7 @@ func (s *Server) handleGetURLSource(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreError(w, err)
 		return
 	}
-	s.writeURLSource(w, st)
+	s.writeURLSource(w, r, st)
 }
 
 // handlePutURLSource reemplaza la configuración. Con una sesión en marcha se guarda igual:
@@ -251,7 +258,7 @@ func (s *Server) handlePutURLSource(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreError(w, err)
 		return
 	}
-	s.writeURLSource(w, st)
+	s.writeURLSource(w, r, st)
 }
 
 // mensajeFuenteInvalida está aparte para que el test de traducciones reconozca la
@@ -363,7 +370,7 @@ func (s *Server) handleStartURLSource(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, codeInternal, "no se pudo arrancar la fuente por URL")
 		return
 	}
-	s.writeURLSource(w, st)
+	s.writeURLSource(w, r, st)
 }
 
 // handleStopURLSource detiene la fuente por URL y cierra su sesión. Sin sesión no hace
@@ -377,7 +384,7 @@ func (s *Server) handleStopURLSource(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreError(w, err)
 		return
 	}
-	s.writeURLSource(w, st)
+	s.writeURLSource(w, r, st)
 }
 
 // hayDestinoAlAudio dice si algún destino habilitado conecta cuando llega el audio.

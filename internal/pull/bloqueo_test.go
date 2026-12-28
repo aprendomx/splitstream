@@ -160,7 +160,7 @@ func TestResolveUsaUnaCopiaDeLasCookies(t *testing.T) {
 	}
 	visto := filepath.Join(t.TempDir(), "visto")
 	// Como yt-dlp: lee el archivo que recibe y lo reescribe al terminar.
-	y := YtDlp{Cookies: cookies, Path: ytDlpFalso(t, `while [ $# -gt 0 ]; do
+	y := YtDlp{Cookies: CookiesDeArchivo(cookies), Path: ytDlpFalso(t, `while [ $# -gt 0 ]; do
   if [ "$1" = "--cookies" ]; then cat "$2" > "`+visto+`"; echo cambiado > "$2"; fi
   shift
 done
@@ -179,8 +179,17 @@ printf 'abc\tis_upcoming\tT\n'
 		t.Errorf("quedó la copia temporal: %v", quedan)
 	}
 
-	y.Cookies = filepath.Join(dir, "no-existe")
+	y.Cookies = CookiesDeArchivo(filepath.Join(dir, "no-existe"))
 	if _, err := y.Resolve(context.Background(), "https://youtu.be/abc", "", 0); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("sin archivo: err = %v", err)
+	}
+}
+
+func TestReintentarYouTubeQuitaLaEspera(t *testing.T) {
+	s := &Supervisor{}
+	s.bloqueo = bloqueo{desde: time.Now(), espera: bloqueoMax}
+	s.ReintentarYouTube()
+	if s.bloqueo.activo() {
+		t.Error("sigue bloqueado")
 	}
 }

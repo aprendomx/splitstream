@@ -1,12 +1,12 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { useQuasar } from 'quasar'
-import { iMas, iEditar, iBorrar, iWebhook, iDescargar, iProbar, iGrabaciones, iDisco, iCuenta, iAnterior, iSiguiente } from '@/iconos'
+import { iMas, iEditar, iBorrar, iWebhook, iDescargar, iProbar, iGrabaciones, iDisco, iCuenta, iAnterior, iSiguiente, iSubir, iCookies, iAviso } from '@/iconos'
 import { api } from '@/api'
 import { bytesLegibles } from '@/diagnostico'
 import { usePanel } from '@/stores/panel'
 import { porId } from '@/plataformas'
-import { t, formatearNumero } from '@/i18n'
+import { t, formatearNumero, formatearFecha } from '@/i18n'
 import DialogoWebhook from '@/components/DialogoWebhook.vue'
 import ChipEstado from '@/components/ChipEstado.vue'
 
@@ -23,7 +23,7 @@ const respaldando = ref(false)
 async function cargar() {
   try { webhooks.value = await api.webhooks() } catch (e) { $q.notify({ type: 'negative', message: e.message }) }
 }
-onMounted(() => { cargar(); cargarGrabacion(); panel.cargarCuentas() })
+onMounted(() => { cargar(); cargarGrabacion(); cargarCookies(); panel.cargarCuentas() })
 
 // Cuentas conectadas (Twitch, YouTube por código; Kick por redirect). Nombre y destino
 // salen del propio destino en el panel; aquí solo importa la cuenta y a qué canales sigue
@@ -205,6 +205,49 @@ const estadoEntrega = (w) => {
 const TONO_ENTREGA = { negative: 'fallo', positive: 'emitiendo', 'grey-5': 'neutro' }
 const tonoEntrega = (w) => TONO_ENTREGA[estadoEntrega(w).color] ?? 'neutro'
 
+// Cookies de YouTube para yt-dlp. Nunca se leen de vuelta: el servidor solo dice de dónde
+// salen, cuántas son y cuándo se subieron.
+const cookiesYT = ref(null)
+const subiendoCookies = ref(false)
+const selectorCookies = ref(null)
+// Fuera de HTTPS el archivo viaja en claro; en el propio equipo no sale a la red.
+const conexionInsegura = window.location.protocol !== 'https:' &&
+  !['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
+
+async function cargarCookies() {
+  try { cookiesYT.value = await api.cookiesYouTube() } catch (e) { $q.notify({ type: 'negative', message: e.message }) }
+}
+
+async function subirCookies(ev) {
+  const archivo = ev.target.files?.[0]
+  ev.target.value = '' // para poder volver a elegir el mismo archivo
+  if (!archivo) return
+  subiendoCookies.value = true
+  try {
+    cookiesYT.value = await api.subirCookiesYouTube(archivo)
+    $q.notify({ type: 'positive', message: t('ajustes.cookies_guardadas') })
+  } catch (e) {
+    $q.notify({ type: 'negative', message: e.message, timeout: 8000 })
+  } finally {
+    subiendoCookies.value = false
+  }
+}
+
+function borrarCookies() {
+  $q.dialog({
+    title: t('ajustes.cookies_borrar_titulo'), message: t('ajustes.cookies_borrar_mensaje'),
+    cancel: { flat: true, noCaps: true, label: t('comun.cancelar') },
+    ok: { color: 'negative', unelevated: true, noCaps: true, label: t('ajustes.cookies_borrar') }, persistent: true,
+  }).onOk(async () => {
+    try {
+      cookiesYT.value = await api.borrarCookiesYouTube()
+      $q.notify({ type: 'positive', message: t('ajustes.cookies_borradas') })
+    } catch (e) {
+      $q.notify({ type: 'negative', message: e.message })
+    }
+  })
+}
+
 // Índice de secciones: pestañas que no navegan, solo desplazan hasta la sección
 // correspondiente. Sin IntersectionObserver —la pestaña activa se marca al elegirla, que es
 // la alternativa que deja abierta el propio spec cuando el observer complica más de lo que
@@ -215,6 +258,7 @@ const secciones = computed(() => [
   { id: 'avisos', label: t('ajustes.avisos_titulo') },
   { id: 'cuentas', label: t('ajustes.cuentas_titulo') },
   { id: 'grabacion', label: t('ajustes.grabacion_titulo') },
+  { id: 'cookies', label: t('ajustes.cookies_titulo') },
   { id: 'respaldo', label: t('ajustes.respaldo_titulo') },
 ])
 function irASeccion(id) {
@@ -358,6 +402,47 @@ function irASeccion(id) {
         </q-card>
       </section>
 
+      <section id="cookies">
+        <div class="row items-center titulo-seccion">
+          <div class="ss-t-18">{{ t('ajustes.cookies_titulo') }}</div>
+        </div>
+        <q-card flat bordered>
+          <q-card-section v-if="cookiesYT" class="q-gutter-y-md">
+            <p class="ss-t-14 ss-muted q-mb-none">{{ t('ajustes.cookies_explicacion') }}</p>
+            <p class="ss-t-14 ss-muted q-mb-none">{{ t('ajustes.cookies_cuenta_aviso') }}</p>
+
+            <q-banner v-if="cookiesYT.rejected" dense rounded class="aviso-inseguro" role="status">
+              <template #avatar><q-icon :name="iAviso" /></template>
+              {{ t('ajustes.cookies_rechazadas') }}
+            </q-banner>
+            <div v-if="cookiesYT.source === 'env'" class="ss-t-14 detalle-entrega">
+              {{ t('ajustes.cookies_env', { ruta: cookiesYT.env_path }) }}
+            </div>
+            <template v-else>
+              <div class="ss-t-14 row items-center no-wrap">
+                <q-icon :name="iCookies" size="18px" class="q-mr-sm ss-muted" aria-hidden="true" />
+                <span v-if="cookiesYT.source === 'panel'">
+                  {{ t('ajustes.cookies_subidas', { fecha: formatearFecha(cookiesYT.uploaded_at), n: cookiesYT.youtube_cookies }) }}
+                </span>
+                <span v-else>{{ t('ajustes.cookies_sin') }}</span>
+              </div>
+              <q-banner v-if="conexionInsegura" dense rounded class="aviso-inseguro" role="status">
+                <template #avatar><q-icon :name="iAviso" /></template>
+                {{ t('ajustes.cookies_inseguro') }}
+              </q-banner>
+              <input ref="selectorCookies" type="file" accept=".txt,text/plain" class="hidden" @change="subirCookies" />
+              <div class="row items-center q-gutter-sm">
+                <q-btn unelevated no-caps color="primary" :icon="iSubir" :loading="subiendoCookies"
+                       :label="cookiesYT.source === 'panel' ? t('ajustes.cookies_reemplazar') : t('ajustes.cookies_subir')"
+                       @click="selectorCookies.click()" />
+                <q-btn v-if="cookiesYT.source === 'panel'" flat no-caps :icon="iBorrar" class="text-negative"
+                       :label="t('ajustes.cookies_borrar')" @click="borrarCookies" />
+              </div>
+            </template>
+          </q-card-section>
+        </q-card>
+      </section>
+
       <section id="respaldo">
         <div class="row items-center titulo-seccion">
           <div class="ss-t-18">{{ t('ajustes.respaldo_titulo') }}</div>
@@ -389,6 +474,7 @@ function irASeccion(id) {
 /* El mensaje de error de un webhook es texto arbitrario de la API: puede llegar sin
    espacios donde partir línea, y a 375 px eso empujaría scroll horizontal. */
 .detalle-entrega { overflow-wrap: anywhere; }
+.aviso-inseguro { border: 1px solid var(--ss-warn); color: var(--ss-fg); background: var(--ss-surface-2); }
 .vacio {
   display: flex;
   flex-direction: column;

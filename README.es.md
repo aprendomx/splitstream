@@ -270,7 +270,7 @@ Todo se controla con variables de entorno:
 | `SPLITSTREAM_RECORDINGS_DIR` | `recordings/` junto a la base | Dónde se escriben los archivos de grabación |
 | `SPLITSTREAM_REELS_DIR` | `reels/` junto a la base | Carpeta de los reels de espera de la fuente por URL (ver [Reels de espera](#reels-de-espera-de-la-fuente-por-url)) |
 | `SPLITSTREAM_FFMPEG` / `SPLITSTREAM_YTDLP` | `ffmpeg` / `yt-dlp` del `PATH` | Ejecutables que usa la fuente por URL; ponlos si el servicio no los encuentra |
-| `SPLITSTREAM_YTDLP_COOKIES` | — | Archivo de cookies (formato Netscape) para que yt-dlp consulte YouTube con una cuenta. YouTube puede suspenderla: no uses la de tu canal. Protégelo con `chmod 600` |
+| `SPLITSTREAM_YTDLP_COOKIES` | — | Archivo de cookies (formato Netscape) para que yt-dlp consulte YouTube con una cuenta; manda sobre las que se suban en Ajustes. YouTube puede suspenderla: no uses la de tu canal. Protégelo con `chmod 600` |
 | `SPLITSTREAM_FFMPEG_ENCODER` | `libx264` | Codificador H.264 cuando la fuente por URL recodifica el video. `h264_videotoolbox` (hardware del Mac) casi no gasta CPU, pero no mantiene el bitrate con la imagen quieta |
 | `SPLITSTREAM_TLS_DOMAIN` | vacío | Con valor, TLS integrado con Let's Encrypt para ese dominio; el panel pasa a `:443` |
 | `SPLITSTREAM_TLS_CACHE_DIR` | `tls-cache/` junto a la base | Cuenta y certificados de Let's Encrypt |
