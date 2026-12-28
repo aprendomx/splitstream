@@ -118,3 +118,29 @@ func TestCookiesPidenSesion(t *testing.T) {
 		}
 	}
 }
+
+// Cuando YouTube rechaza las cookies, el panel y la tarjeta de la fuente lo dicen; sin
+// cookies no hay nada que rechazar.
+func TestCookiesRechazadasSeVenEnElPanel(t *testing.T) {
+	rechazadas := true
+	srv, _ := newTestServer(t, func(c *Config) {
+		c.CookiesRejected = func(context.Context) bool { return rechazadas }
+	})
+	cookies := login(t, srv)
+	if dto := estadoCookies(t, do(t, srv, cookies, http.MethodGet, "/api/url-source/cookies", "")); dto.Rejected {
+		t.Error("sin cookies no puede haber rechazo")
+	}
+	subirLogo(t, srv, cookies, "/api/url-source/cookies", "cookies.txt", []byte(cookiesValidas))
+	if dto := estadoCookies(t, do(t, srv, cookies, http.MethodGet, "/api/url-source/cookies", "")); !dto.Rejected {
+		t.Error("rejected = false")
+	}
+	var fuente urlSourceDTO
+	json.Unmarshal(do(t, srv, cookies, http.MethodGet, "/api/url-source", "").Body.Bytes(), &fuente)
+	if !fuente.Tools.YouTubeCookiesRejected {
+		t.Error("tools.youtube_cookies_rejected = false")
+	}
+	rechazadas = false
+	if dto := estadoCookies(t, do(t, srv, cookies, http.MethodGet, "/api/url-source/cookies", "")); dto.Rejected {
+		t.Error("rejected = true con cookies aceptadas")
+	}
+}

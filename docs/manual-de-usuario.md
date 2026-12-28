@@ -270,8 +270,15 @@ para alcanzar a recuperarla. Cuando YouTube vuelve a responder, sigue al ritmo n
 
 **Cookies de YouTube.** Se guardan cifradas con la clave maestra, como las claves de los
 canales, y **no salen en los respaldos**: si restauras uno, vuelve a subirlas. Al subirlas,
-si YouTube estaba bloqueando, se le vuelve a preguntar en el acto. Si aun con cookies
-aparece el aviso del bot, lo más probable es que hayan caducado: expórtalas otra vez.
+si YouTube estaba bloqueando, se le vuelve a preguntar en el acto.
+
+Unas cookies caducadas, o que YouTube rotó porque usaste esa cuenta en el navegador,
+provocan justo el aviso del bot aunque tu conexión esté limpia. Por eso, si YouTube lo pide
+con cookies, Splitstream repite la consulta sin ellas: si así responde, **sigue sin
+cookies**, deja el evento `youtube_cookies_rejected` y avisa en la tarjeta y en Ajustes.
+No las vuelve a usar hasta que las cambies. Expórtalas otra vez (en una ventana de
+incógnito del perfil, que luego cierras sin salir de la cuenta) o bórralas si no te hacen
+falta. Si sin cookies también bloquea, el problema es la IP y sigue el aviso del bot.
 
 Para exportarlas, con yt-dlp y el perfil de Chrome donde abriste sesión en YouTube (su
 nombre sale en `chrome://version`, «Ruta del perfil»):

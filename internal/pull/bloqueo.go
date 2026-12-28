@@ -120,4 +120,22 @@ func (s *Supervisor) ReintentarYouTube() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.bloqueo = bloqueo{}
+	s.avisoCookies = false
+}
+
+// avisarCookiesRechazadas registra, una vez por sesión, que YouTube rechazó las cookies y
+// que se consulta sin ellas.
+func (s *Supervisor) avisarCookiesRechazadas(rechazadas bool) {
+	if !rechazadas {
+		return
+	}
+	s.mu.Lock()
+	ya := s.avisoCookies
+	s.avisoCookies = true
+	s.mu.Unlock()
+	if !ya {
+		s.deps.Events("warn", "youtube_cookies_rejected",
+			"YouTube rechazó las cookies (pide comprobar que no eres un bot) y sin ellas sí responde: "+
+				"se consulta sin cookies. Expórtalas otra vez o bórralas")
+	}
 }

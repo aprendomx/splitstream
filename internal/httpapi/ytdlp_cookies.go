@@ -29,11 +29,22 @@ type ytdlpCookiesDTO struct {
 	Cookies        int        `json:"cookies"`
 	YouTubeCookies int        `json:"youtube_cookies"`
 	UploadedAt     *time.Time `json:"uploaded_at"`
+	// Rejected: YouTube rechazó estas cookies (contestó «no eres un bot» con ellas y sí
+	// respondió sin ellas), así que se consulta sin cookies hasta que se cambien.
+	Rejected bool `json:"rejected"`
 }
 
 // cookiesYouTube resume el estado de las cookies. Un fallo al leer la base se registra y
 // cuenta como «sin cookies del panel»: no debe tumbar la tarjeta de la fuente por URL.
 func (s *Server) cookiesYouTube(ctx context.Context) ytdlpCookiesDTO {
+	dto := s.estadoCookies(ctx)
+	if dto.Source != cookiesNinguna && s.rechazadas != nil {
+		dto.Rejected = s.rechazadas(ctx)
+	}
+	return dto
+}
+
+func (s *Server) estadoCookies(ctx context.Context) ytdlpCookiesDTO {
 	if s.cookiesEnv != "" {
 		return ytdlpCookiesDTO{Source: cookiesEnv, EnvPath: s.cookiesEnv}
 	}

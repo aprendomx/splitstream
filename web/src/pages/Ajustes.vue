@@ -411,6 +411,10 @@ function irASeccion(id) {
             <p class="ss-t-14 ss-muted q-mb-none">{{ t('ajustes.cookies_explicacion') }}</p>
             <p class="ss-t-14 ss-muted q-mb-none">{{ t('ajustes.cookies_cuenta_aviso') }}</p>
 
+            <q-banner v-if="cookiesYT.rejected" dense rounded class="aviso-inseguro" role="status">
+              <template #avatar><q-icon :name="iAviso" /></template>
+              {{ t('ajustes.cookies_rechazadas') }}
+            </q-banner>
             <div v-if="cookiesYT.source === 'env'" class="ss-t-14 detalle-entrega">
               {{ t('ajustes.cookies_env', { ruta: cookiesYT.env_path }) }}
             </div>

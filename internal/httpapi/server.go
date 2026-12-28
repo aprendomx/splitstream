@@ -136,6 +136,9 @@ type Config struct {
 	YtDlpCookiesEnv string
 	// CookiesChanged se llama al subir o borrar cookies desde el panel. nil = nada.
 	CookiesChanged func()
+	// CookiesRejected dice si YouTube rechazó las cookies actuales y se está consultando
+	// sin ellas. nil = nunca.
+	CookiesRejected func(context.Context) bool
 	// RecordingsDir es el directorio raíz de las grabaciones: de ahí sale lo que enseña
 	// GET /api/recording/settings y lo que sirve la descarga.
 	RecordingsDir string
@@ -275,6 +278,7 @@ type Server struct {
 	reelsDir   string
 	cookiesEnv string
 	onCookies  func()
+	rechazadas func(context.Context) bool
 	urlTools   URLSourceTools
 	urlEncoder string
 }
@@ -325,6 +329,7 @@ func New(cfg Config) (*Server, error) {
 		reelsDir:      cfg.ReelsDir,
 		cookiesEnv:    cfg.YtDlpCookiesEnv,
 		onCookies:     cfg.CookiesChanged,
+		rechazadas:    cfg.CookiesRejected,
 	}
 	if _, puerto, err := net.SplitHostPort(cfg.RTMPAddr); err == nil {
 		s.rtmpPort = puerto

@@ -695,6 +695,7 @@ Los cuerpos de petición y de respuesta, leídos de los tipos Go.
 | `reels_dir` | string | no |
 | `reels_count` | int | no |
 | `youtube_cookies` | bool | no |
+| `youtube_cookies_rejected` | bool | no |
 
 ### webhookCreate
 
@@ -743,3 +744,4 @@ Los cuerpos de petición y de respuesta, leídos de los tipos Go.
 | `cookies` | int | no |
 | `youtube_cookies` | int | no |
 | `uploaded_at` | time (RFC 3339) | sí |
+| `rejected` | bool | no |

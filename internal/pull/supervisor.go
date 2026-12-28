@@ -176,6 +176,8 @@ type Supervisor struct {
 	reel     string // reel en curso
 	awaiting bool   // directo abierto esperando el audio
 	bloqueo  bloqueo
+	// avisoCookies: ya se avisó en esta sesión de que YouTube rechazó las cookies.
+	avisoCookies bool
 	// turnoYT serializa las consultas a YouTube durante un bloqueo: basta una para saber
 	// si sigue.
 	turnoYT sync.Mutex
@@ -272,6 +274,7 @@ func (s *Supervisor) Start(baseCtx context.Context, cfg Config) error {
 	s.cooling = make([]time.Time, len(cfg.Sources))
 	s.resolved = make([]Resolved, len(cfg.Sources))
 	s.bloqueo = bloqueo{}
+	s.avisoCookies = false
 	go s.run(ctx, s.done)
 	return nil
 }
@@ -787,6 +790,7 @@ func (s *Supervisor) probeOne(ctx context.Context, i int) {
 	}
 	if youtube {
 		s.anotarBloqueo(inicio, err)
+		s.avisarCookiesRechazadas(res.CookiesRechazadas)
 	}
 	now := s.deps.now()
 	s.mu.Lock()

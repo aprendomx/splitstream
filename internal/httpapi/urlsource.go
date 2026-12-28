@@ -122,6 +122,8 @@ type urlSourceToolsDTO struct {
 	ReelsCount int    `json:"reels_count"`
 	// YouTubeCookies: yt-dlp consulta YouTube con cookies (del panel o de la variable).
 	YouTubeCookies bool `json:"youtube_cookies"`
+	// YouTubeCookiesRejected: YouTube rechazó esas cookies y se consulta sin ellas.
+	YouTubeCookiesRejected bool `json:"youtube_cookies_rejected"`
 }
 
 // urlSourceDTO es la respuesta de GET y PUT /api/url-source.
@@ -186,7 +188,9 @@ func (s *Server) urlSourceTools(ctx context.Context, st *store.URLSourceSettings
 	if s.urlTools != nil {
 		out.FFmpeg, out.YtDlp = s.urlTools()
 	}
-	out.YouTubeCookies = s.cookiesYouTube(ctx).Source != cookiesNinguna
+	ck := s.cookiesYouTube(ctx)
+	out.YouTubeCookies = ck.Source != cookiesNinguna
+	out.YouTubeCookiesRejected = ck.Rejected
 	return out
 }
 
